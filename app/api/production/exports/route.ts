@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { fetchAllRows } from "@/lib/supabase/paginate";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   const supabase = await createSupabaseServerClient();
 
-  const { data: txs, error } = await supabase
+  // Paged: the log is past PostgREST's 1000-row cap, which silently dropped
+  // the oldest shipments off the end.
+  const build = () => supabase
     .from("export_transactions")
     .select(`
       id, shipment_id, recipe_id, channel, recipient_id, recipient_name, variation_id, variant_label,
@@ -20,11 +23,18 @@ export async function GET() {
       packaging_items!packaging_item_id(type, volume_fl_oz, name),
       packaging_variations!variation_id(name)
     `)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id");
+  type Tx = NonNullable<Awaited<ReturnType<typeof build>>["data"]>[number];
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  let txs: Tx[];
+  try {
+    txs = await fetchAllRows<Tx>(build);
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
 
-  const enriched = (txs ?? []).map((tx) => {
+  const enriched = txs.map((tx) => {
     // Supabase may return FK-joined rows as an array or object — normalize both.
     const invRaw = tx.invoices as unknown;
     const inv = Array.isArray(invRaw)

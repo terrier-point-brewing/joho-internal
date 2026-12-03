@@ -10,6 +10,7 @@ import { getInvoiceStatus } from "@/lib/square/square-invoices";
 import { EXCISE_LINE_CATEGORY, excisePerPartner, type ExciseInvoice, type ExciseLine, type PartnerExcise } from "@/lib/production/partnerExcise";
 import { type BusyInterval, type Fermenter } from "./capacity";
 import { chunk } from "@/lib/utils/chunk";
+import { fetchAllRows } from "@/lib/supabase/paginate";
 import { isPaymentProcessing } from "@/lib/finance/invoiceStatus";
 import { claimPool, compareClaimable, DEFAULT_TAPROOM_BUFFER_PCT, visibleToPartner, type ClaimPool } from "./claimable";
 
@@ -144,14 +145,18 @@ export async function loadClaimPools(
   const out = new Map<string, { batch: BatchRow; pool: ClaimPool; readyBy: string | null; packaged: boolean; producedAny: boolean }>();
   if (ids.length === 0) return out;
 
-  const [{ data: allocs }, { data: transfers }, { data: exports_ }, { data: conversions }, { data: entries }, bufferPct, { data: equipment }, yieldPct] = await Promise.all([
+  const [{ data: allocs }, { data: transfers }, exportRows, { data: conversions }, { data: entries }, bufferPct, { data: equipment }, yieldPct] = await Promise.all([
     admin.from("batch_allocations").select("id, batch_id, channel, percentage, written_off_at").in("batch_id", ids),
     // The whole ledger, both sides of a conversion — what projectBatchYield needs
     // to say how much beer is still in tank.
     admin.from("batch_transfers")
       .select("batch_id, from_tank_id, to_tank_id, to_batch_id, volume_bbl, shrinkage_bbl, transferred_at, transfer_type")
       .or(`batch_id.in.(${ids.join(",")}),to_batch_id.in.(${ids.join(",")})`),
-    admin.from("export_transactions").select("batch_id, allocation_id, volume_bbl").in("batch_id", ids),
+    // Paged — taproom pours push these batches past PostgREST's 1000-row cap,
+    // and an unpaged read drops the newest shipments without an error.
+    fetchAllRows<{ batch_id: string; allocation_id: string | null; volume_bbl: number | null }>(() =>
+      admin.from("export_transactions").select("batch_id, allocation_id, volume_bbl").in("batch_id", ids).order("id"),
+    ),
     admin.from("batch_conversions").select("source_batch_id, volume_bbl").in("source_batch_id", ids),
     admin.from("batch_schedule_entries").select("batch_id, planned_end").in("batch_id", ids).is("cancelled_at", null),
     loadTaproomBufferPct(admin),
@@ -168,7 +173,6 @@ export async function loadClaimPools(
     return m;
   };
   const produced = sum(ledger.filter((t) => t.transfer_type === "kegging" || t.transfer_type === "canning"), (t) => t.batch_id, (t) => Number(t.volume_bbl ?? 0));
-  const exportRows = (exports_ ?? []) as Array<{ batch_id: string; allocation_id: string | null; volume_bbl: number | null }>;
   const exported = sum(exportRows.filter((e) => e.allocation_id != null), (e) => e.allocation_id as string, (e) => Number(e.volume_bbl ?? 0));
   const exportedByBatch = sum(exportRows, (e) => e.batch_id, (e) => Number(e.volume_bbl ?? 0));
   const converted = sum(conversions as Array<{ source_batch_id: string; volume_bbl: number | null }> | null, (c) => c.source_batch_id, (c) => Number(c.volume_bbl ?? 0));

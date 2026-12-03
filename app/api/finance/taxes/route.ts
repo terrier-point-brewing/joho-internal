@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { fetchAllRows } from "@/lib/supabase/paginate";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,10 @@ export async function GET(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
 
   // Pull export_transactions within the date range.
-  let query = supabase
+  // Paged — a wide date range is past PostgREST's 1000-row cap, which cut the
+  // oldest rows (and their excise) off the totals without an error.
+  const build = () => {
+    let query = supabase
     .from("export_transactions")
     .select(`
       id, batch_id, channel, variant_label, quantity,
@@ -23,15 +27,23 @@ export async function GET(req: NextRequest) {
     `)
     // Purchased (guest) beer carries no excise of ours — see brew_batches.source.
     .eq("is_tax_paid_purchase", false)
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id");
 
-  if (from) query = query.gte("created_at", from);
-  if (to)   query = query.lte("created_at", to + "T23:59:59");
+    if (from) query = query.gte("created_at", from);
+    if (to)   query = query.lte("created_at", to + "T23:59:59");
+    return query;
+  };
+  type Row = NonNullable<Awaited<ReturnType<typeof build>>["data"]>[number];
 
-  const { data: exports, error } = await query;
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  let exports: Row[];
+  try {
+    exports = await fetchAllRows<Row>(build);
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
 
-  const rows = (exports ?? []).map((e) => ({
+  const rows = exports.map((e) => ({
     id:           e.id,
     batch_id:     e.batch_id,
     channel:      e.channel,
