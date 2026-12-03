@@ -15,16 +15,20 @@ export function initialExportStatus(channel: string): ExportTransactionStatus {
   return channel === "taproom" ? "paid" : "invoice_required";
 }
 
-/** Whether `batchId` is a purchased (guest beer) placeholder — see brew_batches.source. */
-export async function isPurchasedBatch(supabase: SupabaseClient, batchId: string | null): Promise<boolean> {
+/**
+ * Whether `batchId` is a purchased (guest beer) placeholder bought TAX-PAID —
+ * see brew_batches.purchase_tax_status. Purchased beer received in bond is not:
+ * its excise is ours to pay, so it is taxed like beer brewed here.
+ */
+export async function isTaxPaidPurchaseBatch(supabase: SupabaseClient, batchId: string | null): Promise<boolean> {
   if (!batchId) return false;
   const { data, error } = await supabase
     .from("brew_batches")
-    .select("source")
+    .select("source, purchase_tax_status")
     .eq("id", batchId)
     .maybeSingle();
   if (error) throw new Error(`Could not read the batch's source: ${error.message}`);
-  return data?.source === "purchased";
+  return data?.source === "purchased" && data?.purchase_tax_status === "tax_paid";
 }
 
 /**
@@ -84,14 +88,16 @@ export async function writeExportTransaction(
     shippedBeforeDeposit?: boolean;
   }
 ): Promise<string> {
-  // Purchased (guest) beer was tax-paid by the brewery that made it. Draining
-  // it is a sale, not a removal from our bond, so no excise is computed or
-  // billed on the row. The row itself is still written: it is what depletes
-  // cold storage and what Square sold. The DB trigger stamps
-  // `is_tax_paid_purchase` independently of this check, so the TTB / NC reads
-  // exclude the row even if this lookup were ever skipped.
-  const purchased = await isPurchasedBatch(supabase, params.batchId);
-  const taxBreakdown = purchased ? [] : await computeExciseTaxBreakdown(supabase, params.volumeBbl);
+  // Purchased (guest) beer bought TAX-PAID had its excise paid by the brewery
+  // that made it. Draining it is a sale, not a removal from our bond, so no
+  // excise is computed or billed on the row. The row itself is still written:
+  // it is what depletes cold storage and what Square sold. Purchased beer
+  // received IN BOND is the opposite — the tax is ours — and is taxed here
+  // like house beer. The DB trigger stamps `is_tax_paid_purchase` from the
+  // same batch field, so the TTB / NC reads agree even if this lookup were
+  // ever skipped.
+  const taxPaid = await isTaxPaidPurchaseBatch(supabase, params.batchId);
+  const taxBreakdown = taxPaid ? [] : await computeExciseTaxBreakdown(supabase, params.volumeBbl);
   const totalExciseTaxUsd = Math.round(taxBreakdown.reduce((s, t) => s + t.amountUsd, 0) * 100) / 100;
 
   const { data: exportTx, error: exTxErr } = await supabase

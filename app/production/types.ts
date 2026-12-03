@@ -577,6 +577,8 @@ export interface BrewBatch {
   square_invoice_id: string | null;
   /** brewed = made here. purchased = guest-beer placeholder (never listed by the batches API). */
   source: "brewed" | "purchased";
+  /** Purchased batches only. in_bond = we owe the excise when it ships; tax_paid = the producer already paid. */
+  purchase_tax_status?: "in_bond" | "tax_paid" | null;
   recipe_id: string | null;
   recipes: { beer_name: string; expected_yield_bbl: number | null; partner: { company_name: string } | null } | null;
   batch_status_history: BatchStatusHistory[];

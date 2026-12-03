@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { receivePurchasedBeer } from "@/lib/production/receivePurchasedBeer";
+import { receivePurchasedBeer, isPurchaseTaxStatus } from "@/lib/production/receivePurchasedBeer";
 import { triggerSquarePush } from "@/lib/production/triggerSquarePush";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +14,8 @@ interface ReceiveRequest {
   /** Dollars, as typed. Converted to whole cents here. */
   cost_usd?: number | string | null;
   received_on?: string | null;
+  /** "in_bond" (default) or "tax_paid". */
+  tax_status?: string | null;
   note?: string | null;
 }
 
@@ -22,8 +24,10 @@ interface ReceiveRequest {
 // Record beer bought from another brewery (guest beer) as on hand in cold
 // storage. The units land on the recipe's purchased placeholder batch
 // (brew_batches.source = 'purchased', volume 0) and a beer_receipts row keeps
-// the supplier, cost and date. Nothing here touches produced volume, yields or
-// the excise record — see lib/production/receivePurchasedBeer.ts.
+// the supplier, cost and date. Nothing here touches produced volume or yields.
+// Beer received in bond (the default) is taxed when it ships; beer bought
+// tax-paid never reaches the excise record — see
+// lib/production/receivePurchasedBeer.ts.
 //
 // Gated on brewingOperate: it is the same act as a packaging transfer landing
 // finished goods in the cold room.
@@ -51,6 +55,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "received_on must be YYYY-MM-DD" }, { status: 400 });
   }
 
+  if (body.tax_status != null && body.tax_status !== "" && !isPurchaseTaxStatus(body.tax_status)) {
+    return NextResponse.json({ error: "tax_status must be in_bond or tax_paid" }, { status: 400 });
+  }
+  const taxStatus = isPurchaseTaxStatus(body.tax_status) ? body.tax_status : null;
+
   let costCents: number | null = null;
   if (body.cost_usd != null && body.cost_usd !== "") {
     const usd = Number(body.cost_usd);
@@ -71,6 +80,7 @@ export async function POST(req: NextRequest) {
       supplier: supplier ?? null,
       costCents,
       receivedOn: received_on || null,
+      taxStatus,
       note: note ?? null,
       userId: user?.id ?? null,
     });

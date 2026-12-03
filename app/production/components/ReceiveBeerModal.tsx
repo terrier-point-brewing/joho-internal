@@ -3,14 +3,18 @@
 import { useMemo, useState } from "react";
 import { Modal, Field, ModalActions } from "@/app/components/ui/Modal";
 import Banner from "@/app/components/ui/Banner";
+import ToggleChip from "@/app/components/ui/ToggleChip";
 import { SearchCombobox, type SearchComboboxItem } from "@/components/ui/SearchCombobox";
 import { usePackagingVariationsQuery, useRecipePackagingVariationsQuery, useRecipesQuery } from "../hooks/queries";
 import type { PackagingVariation } from "../types";
 
 // Record beer bought from another brewery (guest beer) as on hand in cold
 // storage. It is NOT a brew: the units land on a purchased placeholder batch
-// with volume 0, so produced volume, yields and the excise record do not move.
-// The beer was tax-paid by whoever made it; we only sell it.
+// with volume 0, so produced volume and yields do not move.
+//
+// Excise depends on how it arrived. In bond (the default): the tax is unpaid
+// and becomes ours when the beer ships, exactly like house beer. Tax-paid: the
+// brewery that made it already paid, and it never reaches our excise record.
 //
 // Supplier, cost and date are the operator's record of the delivery
 // (beer_receipts). The purchase itself is booked by the expense feed.
@@ -36,6 +40,7 @@ export default function ReceiveBeerModal({
   const [supplier, setSupplier] = useState("");
   const [costUsd, setCostUsd] = useState("");
   const [receivedOn, setReceivedOn] = useState(todayIso);
+  const [taxStatus, setTaxStatus] = useState<"in_bond" | "tax_paid">("in_bond");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +100,7 @@ export default function ReceiveBeerModal({
           supplier: supplier.trim() || null,
           cost_usd: costNum,
           received_on: receivedOn,
+          tax_status: taxStatus,
           note: note.trim() || null,
         }),
       });
@@ -112,8 +118,8 @@ export default function ReceiveBeerModal({
       <form onSubmit={submit} className="space-y-4">
         <p className="text-xs text-muted">
           Beer bought from another brewery, going into cold storage. It is booked as on hand only —
-          not as a brew — so batch yields and the excise record are untouched. It sells through the
-          taproom and Export Bay exactly like house stock.
+          not as a brew — so batch yields are untouched. It sells through the taproom and Export Bay
+          exactly like house stock.
         </p>
 
         <Field label="Beer" required>
@@ -184,6 +190,16 @@ export default function ReceiveBeerModal({
             />
           </Field>
         </div>
+
+        <Field
+          label="Excise"
+          hint={taxStatus === "in_bond" ? "tax is unpaid — we owe it when this beer ships" : "the brewery that made it already paid — no excise when it ships"}
+        >
+          <div className="flex gap-1">
+            <ToggleChip active={taxStatus === "in_bond"} onClick={() => setTaxStatus("in_bond")}>In bond</ToggleChip>
+            <ToggleChip active={taxStatus === "tax_paid"} onClick={() => setTaxStatus("tax_paid")}>Tax-paid</ToggleChip>
+          </div>
+        </Field>
 
         <Field label="Note">
           <input

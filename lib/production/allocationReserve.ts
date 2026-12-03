@@ -64,6 +64,8 @@ export interface BatchInput {
   allocations: AllocationInput[];
   /** brew_batches.source = 'purchased': a guest-beer placeholder — no yield, so no shares to credit or reserve. */
   purchased?: boolean;
+  /** A purchased batch bought tax-paid (purchase_tax_status = 'tax_paid'): its shipments carry no excise. In-bond ones do. */
+  taxPaidPurchase?: boolean;
 }
 
 // ── Per-allocation view ──────────────────────────────────────────────────────
