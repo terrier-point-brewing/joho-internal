@@ -10,6 +10,7 @@ import { planShipment, pickOverTarget, type ShipmentPlan } from "./allocationRes
 import { BBL_TO_FL_OZ } from "@/lib/constants/production";
 import { listHomes, netOfCredited, splitAutoHome, type AutoHomeDraw, type HomesForBatch } from "./rehome";
 import { loadBatchYields, shareBasisBbl } from "./batchYieldProjection.server";
+import { fetchAllRows } from "@/lib/supabase/paginate";
 
 const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
 
@@ -68,15 +69,19 @@ export async function loadShipReserveContext(
 
   // Credited volume is read by allocation_id — the unit of record. Rows with
   // no allocation (over-delivery, ad-hoc) still count against the batch total.
-  const { data: priorExports } = await supabase
-    .from("export_transactions")
-    .select("batch_id, allocation_id, volume_bbl")
-    .in("batch_id", inList);
+  // Paged — an unpaged read stops silently at PostgREST's 1000-row cap.
+  const priorExports = await fetchAllRows<ExportVolumeRow & { batch_id: string }>(() =>
+    supabase
+      .from("export_transactions")
+      .select("batch_id, allocation_id, volume_bbl")
+      .in("batch_id", inList)
+      .order("id"),
+  );
   const totalExportedByBatch: Record<string, number> = {};
-  for (const e of priorExports ?? []) {
+  for (const e of priorExports) {
     totalExportedByBatch[e.batch_id] = (totalExportedByBatch[e.batch_id] ?? 0) + Number(e.volume_bbl);
   }
-  const exportedByAllocation = sumExportedByAllocation((priorExports ?? []) as ExportVolumeRow[]);
+  const exportedByAllocation = sumExportedByAllocation(priorExports);
 
   const { data: batchRows } = await supabase.from("brew_batches").select("id, status, source").in("id", inList);
   const statusById = new Map((batchRows ?? []).map((b) => [b.id as string, b.status as string]));

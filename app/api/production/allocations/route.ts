@@ -16,6 +16,7 @@ import { classifyAdditions, classifyBase, type CoverageAllocFields } from "@/lib
 import { sumExportedByAllocation, type ExportVolumeRow } from "@/lib/production/allocationDelivery";
 import { loadDepositCharges } from "@/lib/production/depositCharges";
 import { coverageTransferred, loadCoverageTransfers } from "@/lib/production/coverageTransfers";
+import { fetchAllRows } from "@/lib/supabase/paginate";
 
 export const dynamic = "force-dynamic";
 
@@ -66,14 +67,26 @@ export async function GET(req: NextRequest) {
   // totals for the reserve. Rows with no allocation — over-delivery, ad-hoc —
   // count toward the batch total only; they used to be folded into whichever
   // allocation shared batch + channel + partner.
-  const { data: exports_ } = await supabase
-    .from("export_transactions")
-    .select("batch_id, allocation_id, volume_bbl")
-    .in("batch_id", batchIds);
+  // Paged: taproom pours land here too, so the batches on this page carry
+  // well over PostgREST's 1000-row cap. Unpaged, the newest shipments fell off
+  // the end and their shares read 0 shipped (Argus's Winter Porter, 2 bbl).
+  type ExportRow = ExportVolumeRow & { batch_id: string };
+  let exports_: ExportRow[];
+  try {
+    exports_ = await fetchAllRows<ExportRow>(() =>
+      supabase
+        .from("export_transactions")
+        .select("batch_id, allocation_id, volume_bbl")
+        .in("batch_id", batchIds)
+        .order("id"),
+    );
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
 
-  const exportedByAllocation = sumExportedByAllocation((exports_ ?? []) as ExportVolumeRow[]);
+  const exportedByAllocation = sumExportedByAllocation(exports_);
   const totalExportedByBatch: Record<string, number> = {};
-  for (const e of exports_ ?? []) {
+  for (const e of exports_) {
     totalExportedByBatch[e.batch_id] = (totalExportedByBatch[e.batch_id] ?? 0) + (Number(e.volume_bbl) || 0);
   }
 
