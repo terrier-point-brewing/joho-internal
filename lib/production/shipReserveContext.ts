@@ -78,8 +78,9 @@ export async function loadShipReserveContext(
   }
   const exportedByAllocation = sumExportedByAllocation((priorExports ?? []) as ExportVolumeRow[]);
 
-  const { data: batchRows } = await supabase.from("brew_batches").select("id, status").in("id", inList);
+  const { data: batchRows } = await supabase.from("brew_batches").select("id, status, source").in("id", inList);
   const statusById = new Map((batchRows ?? []).map((b) => [b.id as string, b.status as string]));
+  const purchasedIds = new Set((batchRows ?? []).filter((b) => b.source === "purchased").map((b) => b.id as string));
 
   type ReserveAllocRow = { id: string; batch_id: string; channel: string; partner_id: string | null; percentage: number; written_off_at: string | null; commitments: { volume_bbl: number } | null };
   const allocInput = (r: ReserveAllocRow): AllocationInput => {
@@ -106,6 +107,7 @@ export async function loadShipReserveContext(
     totalExportedBbl: totalExportedByBatch[bid] ?? 0,
     status: statusById.get(bid) ?? "",
     allocations: allocsByBatch.get(bid) ?? [],
+    purchased: purchasedIds.has(bid),
   }));
 
   type CandRow = { id: string; batch_id: string; channel: string; percentage: number; written_off_at: string | null; invoice_paid_at: string | null; commitments: { volume_bbl: number } | null; brew_batches: { created_at: string } };
@@ -211,6 +213,8 @@ export interface SimulatedShipment {
   overBbl: number;
   /** The partner has no creditable allocation for this beer at all. */
   noCommitment: boolean;
+  /** bbl of purchased (guest) beer sold outside any commitment: no booking, no home, no excise. */
+  purchasedBbl: number;
   /**
    * Where the over-delivered bbl could take its share from, on the batch the
    * partner's contract allocation sits on (first contract candidate, else the
@@ -281,7 +285,12 @@ export async function simulateShipment(
     recipeId, partnerId, drawnBatchIds: perBatchDrawBbl.map((d) => d.batchId),
   });
   const plan = planShipment({ requestedBbl, candidates, perBatchDrawBbl, batches });
-  const overBbl = Math.round(plan.credits.filter((c) => c.allocationId == null).reduce((s, c) => s + c.bbl, 0) * 10000) / 10000;
+  // Over-delivery only: purchased beer is uncredited too, but needs no home.
+  const overBbl = Math.round(plan.credits.filter((c) => c.allocationId == null && c.overAllocation).reduce((s, c) => s + c.bbl, 0) * 10000) / 10000;
+  const purchasedBbl = Math.round(plan.credits.filter((c) => c.purchased).reduce((s, c) => s + c.bbl, 0) * 10000) / 10000;
+  // A booking or a home lives on a brewed batch — never on a guest-beer placeholder.
+  const purchasedIds = new Set(batches.filter((b) => b.purchased).map((b) => b.batchId));
+  const brewedDraw = perBatchDrawBbl.filter((d) => !purchasedIds.has(d.batchId));
 
   // "No commitment" means no allocation of any creditable channel for this
   // partner + recipe, not merely none with credit left.
@@ -298,7 +307,7 @@ export async function simulateShipment(
   // beer beyond the booking when they have one but no share of THIS batch.
   // One booking lives on one batch, so a draw spanning two lots is refused.
   const bookOnDrawn = async (bbl: number, reason: "no_commitment" | "off_batch"): Promise<SimulatedShipment["book"]> => {
-    const drawn = perBatchDrawBbl.filter((d) => d.drawBbl > 1e-4);
+    const drawn = brewedDraw.filter((d) => d.drawBbl > 1e-4);
     const rounded = Math.round(bbl * 100) / 100;
     if (drawn.length === 1) {
       return { bbl: rounded, reason, homes: await listHomes(supabase, { batchId: drawn[0].batchId, targetAllocationId: null }), refusal: null };
@@ -322,9 +331,9 @@ export async function simulateShipment(
       .select("id, batch_id")
       .eq("partner_id", partnerId)
       .in("channel", ["contract_brewing", "distribution", "wholesale"])
-      .in("batch_id", perBatchDrawBbl.map((d) => d.batchId));
+      .in("batch_id", brewedDraw.length ? brewedDraw.map((d) => d.batchId) : [ZERO_UUID]);
     const onDrawn = ((onBatch ?? []) as Array<{ id: string; batch_id: string }>).map((r) => ({ allocationId: r.id, batchId: r.batch_id }));
-    const target = pickOverTarget(candidates, perBatchDrawBbl, onDrawn);
+    const target = pickOverTarget(candidates, brewedDraw, onDrawn);
     if (target) {
       const raw = await listHomes(supabase, { batchId: target.batchId, targetAllocationId: target.allocationId });
       const creditedToTarget = plan.credits.find((c) => c.allocationId != null && c.allocationId === target.allocationId)?.bbl ?? 0;
@@ -349,9 +358,9 @@ export async function simulateShipment(
     }
   }
 
-  if (noCommitment && requestedBbl > 1e-4) {
-    book = await bookOnDrawn(requestedBbl, "no_commitment");
+  if (noCommitment && overBbl > 1e-4) {
+    book = await bookOnDrawn(overBbl, "no_commitment");
   }
 
-  return { plan, candidates, batches, perBatchDrawBbl, requestedBbl, lines: lineAvailability, overBbl, noCommitment, over, book };
+  return { plan, candidates, batches, perBatchDrawBbl, requestedBbl, lines: lineAvailability, overBbl, noCommitment, purchasedBbl, over, book };
 }

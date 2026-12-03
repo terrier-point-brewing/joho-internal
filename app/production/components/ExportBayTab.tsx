@@ -1491,6 +1491,8 @@ function ShipModal({ group, inventoryLines, onClose, onDone }: {
     lines?: { variation_id: string; requested: number; available: number; insufficient: boolean }[];
     unpaidDepositBatches?: { batchId: string; batchNumber: string | null; allocationId: string }[];
     noCommitment?: boolean;
+    /** Guest beer in this shipment: sold as it ships, no booking or share needed. */
+    purchasedBbl?: number;
     over?: { bbl: number; shortBbl?: number; askBbl?: number; askShortBbl?: number; targetAllocationId: string | null; homes: HomesForBatch; auto?: { label: string; bbl: number }[] | null } | null;
     book?: { bbl: number; reason?: "no_commitment" | "off_batch"; homes: HomesForBatch | null; refusal: string | null } | null;
   } | null>(null);
@@ -1665,6 +1667,11 @@ function ShipModal({ group, inventoryLines, onClose, onDone }: {
             <label className="text-xs text-secondary block mb-1">Notes</label>
             <input className="inp w-full" value={notes} onChange={(e) => setNotes(e.target.value)} />
           </div>
+          {(preview?.purchasedBbl ?? 0) > 0.0001 && (
+            <p className="text-xs text-secondary">
+              {preview!.purchasedBbl!.toFixed(2)} bbl is purchased beer — it ships as a distribution sale, with no booking and no excise.
+            </p>
+          )}
           {book && (
             <div className="rounded border border-accent-border bg-accent-muted/30 px-3 py-2 space-y-1.5">
               <p className="text-xs font-medium text-accent-soft">

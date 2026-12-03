@@ -467,6 +467,48 @@ describe("planShipment", () => {
   });
 });
 
+describe("planShipment — purchased (guest) beer", () => {
+  const guest = (): BatchInput => batch({ batchId: "g", producedBbl: 0, totalExportedBbl: 0, status: "complete", allocations: [], purchased: true });
+
+  it("is a plain sale: no over-delivery, no warnings, nothing to home", () => {
+    // Fortnight, 2026-12-02: 20 sixtels + 5 halves of CBC-bought Vienna Lager.
+    // The placeholder batch has no yield, so the modal asked for share that
+    // could not exist and the shipment could not be submitted.
+    const plan = planShipment({
+      requestedBbl: 5.83,
+      candidates: [{ allocationId: "old", batchId: "b27", channel: "distribution", bookedRemainingBbl: 0, realizableRemainingBbl: 0 }],
+      perBatchDrawBbl: [{ batchId: "g", drawBbl: 5.83 }],
+      batches: [guest()],
+    });
+    expect(plan.warnings).toHaveLength(0);
+    expect(plan.credits).toEqual([{ allocationId: null, bbl: 5.83, overAllocation: false, purchased: true, batchIds: ["g"] }]);
+  });
+
+  it("mixed with a brewed lot: only the brewed beer past the share is over-delivery, on the brewed batch", () => {
+    const plan = planShipment({
+      requestedBbl: 5,
+      candidates: [{ allocationId: "S", batchId: "b1", channel: "distribution", bookedRemainingBbl: null, realizableRemainingBbl: 1 }],
+      perBatchDrawBbl: [{ batchId: "b1", drawBbl: 2 }, { batchId: "g", drawBbl: 3 }],
+      batches: [batch({ batchId: "b1", producedBbl: 10, totalExportedBbl: 0, allocations: [] }), guest()],
+    });
+    expect(plan.credits).toEqual([
+      { allocationId: "S", bbl: 1, overAllocation: false },
+      { allocationId: null, bbl: 3, overAllocation: false, purchased: true, batchIds: ["g"] },
+      { allocationId: null, bbl: 1, overAllocation: true, batchIds: ["b1"] },
+    ]);
+    const writes = planCreditedWrites(plan, {
+      candidates: [{ allocationId: "S", batchId: "b1", channel: "contract_brewing", bookedRemainingBbl: null }],
+      depleted: [{ batchId: "b1", depletedQty: 2 }, { batchId: "g", depletedQty: 3 }],
+      quantity: 5, overDeliveryChannel: "contract_brewing", purchasedChannel: "distribution",
+    });
+    expect(writes.map((w) => [w.batchId, w.allocationId, w.channel, w.bbl, w.overAllocation])).toEqual([
+      ["b1", "S", "contract_brewing", 1, false],
+      ["g", null, "distribution", 3, false],
+      ["b1", null, "contract_brewing", 1, true],
+    ]);
+  });
+});
+
 describe("planCreditedWrites", () => {
   it("attributes an allocation credit to its batch and assigns full quantity", () => {
     const candidates = [{ allocationId: "A", batchId: "b1", channel: "contract_brewing" as const, bookedRemainingBbl: 15 }];

@@ -153,7 +153,7 @@ export async function writeColdStorageShipment(
       candidates.find((c) => c.channel === "contract_brewing")?.channel
       ?? candidates[0]?.channel
       ?? channel;
-    writes = planCreditedWrites(plan, { candidates, depleted, quantity, overDeliveryChannel });
+    writes = planCreditedWrites(plan, { candidates, depleted, quantity, overDeliveryChannel, purchasedChannel: channel });
     warnings = plan.warnings;
   } else {
     // Flat physical attribution: one row per drained batch.
