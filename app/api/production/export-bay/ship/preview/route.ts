@@ -59,6 +59,8 @@ export async function POST(req: NextRequest) {
     // …or, with no commitment at all, booked on the spot as part of the ship.
     book: sim.book,
     over: sim.over,
+    // Guest beer in this shipment: sold as it ships, outside any commitment.
+    purchasedBbl: sim.purchasedBbl,
     warnings: plan.warnings,
     insufficientStock: lineAvailability.some((l) => l.insufficient),
     // Single-line callers still read `available` as a bare number.

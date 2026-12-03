@@ -62,6 +62,8 @@ export interface BatchInput {
   totalExportedBbl: number;   // all export_transactions for the batch (allocated + over-delivery + ad-hoc)
   status: string;             // brew_batches.status; 'complete' finalizes the entitlement
   allocations: AllocationInput[];
+  /** brew_batches.source = 'purchased': a guest-beer placeholder — no yield, so no shares to credit or reserve. */
+  purchased?: boolean;
 }
 
 // ── Per-allocation view ──────────────────────────────────────────────────────
@@ -213,9 +215,13 @@ export interface ShipmentPlanInput {
 }
 
 export interface ShipmentCredit {
-  allocationId: string | null; // null → over-delivery bucket
+  allocationId: string | null; // null → over-delivery bucket, or purchased beer (overAllocation false)
   bbl: number;
   overAllocation: boolean;
+  /** Purchased (guest) beer: sold outside any commitment, so it needs no home. */
+  purchased?: boolean;
+  /** Uncredited bbl only: the drawn batches it is attributed to. Absent → every drawn batch. */
+  batchIds?: string[];
 }
 
 export interface ShipmentPlan {
@@ -299,6 +305,20 @@ export function planShipment(input: ShipmentPlanInput): ShipmentPlan {
       : realizableCap;
     take(c, cap);
   }
+  // Purchased (guest) beer is not ours by share: its placeholder batch has no
+  // yield, so nothing on it can be booked, credited or given up. What is drawn
+  // from it beyond the credits above is a plain sale — an uncredited row that
+  // is NOT over-delivery and asks for no home (the Ship modal used to demand
+  // share from a 0 bbl batch and could never be submitted).
+  const purchasedIds = new Set(input.batches.filter((b) => b.purchased).map((b) => b.batchId));
+  const purchasedDraws = input.perBatchDrawBbl.filter((d) => purchasedIds.has(d.batchId) && d.drawBbl > EPS);
+  const brewedDrawIds = input.perBatchDrawBbl.filter((d) => !purchasedIds.has(d.batchId) && d.drawBbl > EPS).map((d) => d.batchId);
+  const purchasedDrawBbl = purchasedDraws.reduce((s, d) => s + d.drawBbl, 0);
+  if (bblLeft > EPS && purchasedDrawBbl > EPS) {
+    const bbl = bblLeft - purchasedDrawBbl <= DUST_BBL ? bblLeft : purchasedDrawBbl;
+    credits.push({ allocationId: null, bbl: round4(bbl), overAllocation: false, purchased: true, batchIds: purchasedDraws.map((d) => d.batchId) });
+    bblLeft -= bbl;
+  }
   // Float dust is not over-delivery. Credits are capped by figures that arrive
   // through different arithmetic (percentage × produced vs summed rows), so a
   // shipment that exactly meets a share can miss by a hair: B-058 credited
@@ -315,7 +335,11 @@ export function planShipment(input: ShipmentPlanInput): ShipmentPlan {
   // allocation quietly carry 52% of the batch; now the ship route makes the
   // operator give it a home so the percentages move with the beer.
   if (bblLeft > EPS) {
-    credits.push({ allocationId: null, bbl: round4(bblLeft), overAllocation: true });
+    credits.push({
+      allocationId: null, bbl: round4(bblLeft), overAllocation: true,
+      // With guest beer in the same draw, the over-delivery belongs to the brewed lots only.
+      ...(purchasedDraws.length > 0 && brewedDrawIds.length > 0 ? { batchIds: brewedDrawIds } : {}),
+    });
     warnings.push({ type: "over_booked", overBbl: round4(bblLeft) });
     bblLeft = 0;
   }
@@ -337,7 +361,8 @@ export function planShipment(input: ShipmentPlanInput): ShipmentPlan {
 
   for (const draw of input.perBatchDrawBbl) {
     const batch = batchById.get(draw.batchId);
-    if (!batch) continue;
+    // A purchased placeholder holds no reserve: nothing is owed out of it.
+    if (!batch || batch.purchased) continue;
     const res = batchReserve(batch);
 
     const fulfilledOwnReserve = contractCreditByBatch.get(draw.batchId) ?? 0;
@@ -391,6 +416,8 @@ export function planCreditedWrites(
     depleted: { batchId: string; depletedQty: number }[];
     quantity: number;
     overDeliveryChannel: string;
+    /** Channel for purchased-beer rows: the shipment's own, never one borrowed from a brewed allocation. */
+    purchasedChannel?: string;
   }
 ): PlannedWrite[] {
   const { candidates, depleted, quantity, overDeliveryChannel } = args;
@@ -407,10 +434,14 @@ export function planCreditedWrites(
         shippedBeforeDeposit: isDepositBacked(cand.channel) && cand.depositSettled === false,
       });
     } else if (totalDrawQty > 0) {
-      for (const d of depleted) {
-        const portion = cr.bbl * (d.depletedQty / totalDrawQty);
+      const scoped = cr.batchIds ? depleted.filter((d) => cr.batchIds!.includes(d.batchId)) : depleted;
+      const pool = scoped.length > 0 ? scoped : depleted;
+      const poolQty = pool.reduce((s, d) => s + d.depletedQty, 0);
+      const channel = cr.purchased ? (args.purchasedChannel ?? overDeliveryChannel) : overDeliveryChannel;
+      for (const d of pool) {
+        const portion = poolQty > 0 ? cr.bbl * (d.depletedQty / poolQty) : 0;
         if (portion <= EPS) continue;
-        writes.push({ batchId: d.batchId, allocationId: null, channel: overDeliveryChannel, bbl: round4(portion), qty: 0, overAllocation: cr.overAllocation, shippedBeforeDeposit: false });
+        writes.push({ batchId: d.batchId, allocationId: null, channel, bbl: round4(portion), qty: 0, overAllocation: cr.overAllocation, shippedBeforeDeposit: false });
       }
     }
   }
