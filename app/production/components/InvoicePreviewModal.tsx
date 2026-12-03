@@ -442,7 +442,7 @@ export default function InvoicePreviewModal({
   // must stay reachable to recover from that error.
   const billAsSelector = (
     <div className="space-y-1">
-      <label className="text-xs text-secondary">Bill as</label>
+      <label className="block text-xs text-secondary">Bill as</label>
       <select
         className="inp-sm w-56"
         value={billAsChannel ?? shippedChannel ?? ""}
