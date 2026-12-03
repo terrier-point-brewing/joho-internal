@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { receivePurchasedBeer, PURCHASED_BATCH_NOTE } from "./receivePurchasedBeer";
+import { receivePurchasedBeer, PURCHASED_BATCH_NOTES } from "./receivePurchasedBeer";
 
 interface Captured {
   batchInserts: Record<string, unknown>[];
+  batchFilters: [string, unknown][];
   coldStorageInserts: Record<string, unknown>[];
   coldStorageUpdates: { id: string; patch: Record<string, unknown> }[];
   receiptInserts: Record<string, unknown>[];
@@ -26,13 +27,13 @@ function fakeClient(opts: {
   /** The packaging_variations row returned when there is no link. */
   variation?: { is_active: boolean; partner_id: string | null; container: { type: string } | null } | null;
 }) {
-  const captured: Captured = { batchInserts: [], coldStorageInserts: [], coldStorageUpdates: [], receiptInserts: [], order: [] };
+  const captured: Captured = { batchInserts: [], batchFilters: [], coldStorageInserts: [], coldStorageUpdates: [], receiptInserts: [], order: [] };
 
   const from = (table: string) => {
     if (table === "brew_batches") {
       const b: Record<string, unknown> = {};
       b.select = () => b;
-      b.eq = () => b;
+      b.eq = (col: string, value: unknown) => { captured.batchFilters.push([col, value]); return b; };
       b.order = () => b;
       b.limit = () => b;
       b.maybeSingle = async () => ({ data: opts.existingBatchId ? { id: opts.existingBatchId } : null, error: null });
@@ -123,13 +124,36 @@ describe("receivePurchasedBeer", () => {
       {
         recipe_id: "oktoberfest",
         source: "purchased",
+        purchase_tax_status: "in_bond",
         status: "complete",
         planned_brew_date: "2026-10-12",
         volume_bbl: 0,
         turns: 0,
-        notes: PURCHASED_BATCH_NOTE,
+        notes: PURCHASED_BATCH_NOTES.in_bond,
       },
     ]);
+  });
+
+  it("receives in bond unless told otherwise, and looks up the in-bond placeholder", async () => {
+    const { client, captured } = fakeClient({ existingBatchId: null });
+    await receivePurchasedBeer(client, DELIVERY);
+    expect(captured.batchFilters).toContainEqual(["purchase_tax_status", "in_bond"]);
+    expect(captured.batchInserts[0].purchase_tax_status).toBe("in_bond");
+  });
+
+  it("keeps tax-paid beer on its own placeholder", async () => {
+    const { client, captured } = fakeClient({ existingBatchId: null });
+    await receivePurchasedBeer(client, { ...DELIVERY, taxStatus: "tax_paid" });
+    expect(captured.batchFilters).toContainEqual(["purchase_tax_status", "tax_paid"]);
+    expect(captured.batchInserts[0]).toMatchObject({ purchase_tax_status: "tax_paid", notes: PURCHASED_BATCH_NOTES.tax_paid });
+  });
+
+  it("rejects an unknown tax status before writing anything", async () => {
+    const { client, captured } = fakeClient({ existingBatchId: null });
+    await expect(
+      receivePurchasedBeer(client, { ...DELIVERY, taxStatus: "exempt" as never }),
+    ).rejects.toThrow("taxStatus must be in_bond or tax_paid");
+    expect(captured.order).toEqual([]);
   });
 
   it("reuses the existing placeholder instead of minting one per delivery", async () => {

@@ -3,12 +3,16 @@
 // Book beer bought from another brewery (guest beer) into cold storage.
 //
 // cold_storage_inventory is keyed on a NOT NULL batch_id, so purchased beer
-// needs a batch to hang its lot on. It gets ONE placeholder batch per recipe,
-// `brew_batches.source = 'purchased'`, found-or-created here. That batch has
-// volume_bbl 0 and turns 0 (the derive trigger enforces it), is never listed
-// by the batches API, and every export row drawn from it is stamped
-// `is_tax_paid_purchase` so it never reaches the excise record. The beer was
-// tax-paid by the brewery that made it; we only sell it.
+// needs a batch to hang its lot on. It gets ONE placeholder batch per recipe
+// per tax status, `brew_batches.source = 'purchased'`, found-or-created here.
+// That batch has volume_bbl 0 and turns 0 (the derive trigger enforces it) and
+// is never listed by the batches API.
+//
+// TAX STATUS. Beer received IN BOND (the default) arrives with the excise
+// unpaid: we owe it when the beer leaves, so its shipments are taxed and filed
+// like beer brewed here. Beer bought TAX-PAID was taxed at its producer: every
+// export row drawn from that placeholder is stamped `is_tax_paid_purchase` and
+// never reaches the excise record.
 //
 // ORDER OF WRITES. Cold storage is written before the receipt journal, in its
 // own try/catch, and any error raises — see lib/production/coldStorageUpsert.ts
@@ -29,6 +33,8 @@ export interface ReceivePurchasedBeerArgs {
   costCents?: number | null;
   /** YYYY-MM-DD. Defaults to today in the database. */
   receivedOn?: string | null;
+  /** Defaults to in bond — see PurchaseTaxStatus. */
+  taxStatus?: PurchaseTaxStatus | null;
   note?: string | null;
   /** Who recorded it. */
   userId?: string | null;
@@ -41,11 +47,26 @@ export interface ReceivePurchasedBeerResult {
   receiptId: string;
 }
 
-export const PURCHASED_BATCH_NOTE =
-  "Purchased (guest) beer placeholder. Not brewed here — volume 0, never on the excise record. One per recipe; see beer_receipts for every delivery.";
+/**
+ * in_bond  — received from another brewery with the excise unpaid; ours to pay when it ships.
+ * tax_paid — the producer already paid; its shipments carry no excise.
+ */
+export type PurchaseTaxStatus = "in_bond" | "tax_paid";
+export const DEFAULT_PURCHASE_TAX_STATUS: PurchaseTaxStatus = "in_bond";
+
+export function isPurchaseTaxStatus(v: unknown): v is PurchaseTaxStatus {
+  return v === "in_bond" || v === "tax_paid";
+}
+
+export const PURCHASED_BATCH_NOTES: Record<PurchaseTaxStatus, string> = {
+  in_bond:
+    "Purchased (guest) beer placeholder, received in bond. Not brewed here — volume 0 — but its shipments are taxable removals. One per recipe; see beer_receipts for every delivery.",
+  tax_paid:
+    "Purchased (guest) beer placeholder, bought tax-paid. Not brewed here — volume 0, never on the excise record. One per recipe; see beer_receipts for every delivery.",
+};
 
 /**
- * The recipe's purchased placeholder batch, created on first use.
+ * The recipe's purchased placeholder batch for one tax status, created on first use.
  *
  * `status` is 'complete' from birth: there is nothing to ferment, and the
  * floorplan must never offer it to a tank. `planned_brew_date` is the first
@@ -55,12 +76,14 @@ export async function findOrCreatePurchasedBatch(
   supabase: SupabaseClient,
   recipeId: string,
   receivedOn: string | null | undefined,
+  taxStatus: PurchaseTaxStatus = DEFAULT_PURCHASE_TAX_STATUS,
 ): Promise<{ id: string; created: boolean }> {
   const { data: existing, error: readErr } = await supabase
     .from("brew_batches")
     .select("id")
     .eq("recipe_id", recipeId)
     .eq("source", "purchased")
+    .eq("purchase_tax_status", taxStatus)
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
@@ -72,11 +95,12 @@ export async function findOrCreatePurchasedBatch(
     .insert({
       recipe_id: recipeId,
       source: "purchased",
+      purchase_tax_status: taxStatus,
       status: "complete",
       planned_brew_date: receivedOn ?? new Date().toISOString().slice(0, 10),
       volume_bbl: 0,
       turns: 0,
-      notes: PURCHASED_BATCH_NOTE,
+      notes: PURCHASED_BATCH_NOTES[taxStatus],
     })
     .select("id")
     .single();
@@ -136,9 +160,14 @@ export async function receivePurchasedBeer(
     throw new Error("costCents must be a whole, non-negative number of cents");
   }
 
+  if (args.taxStatus != null && !isPurchaseTaxStatus(args.taxStatus)) {
+    throw new Error("taxStatus must be in_bond or tax_paid");
+  }
+  const taxStatus = args.taxStatus ?? DEFAULT_PURCHASE_TAX_STATUS;
+
   await assertVariationAllowedForRecipe(supabase, recipeId, variationId);
 
-  const batch = await findOrCreatePurchasedBatch(supabase, recipeId, args.receivedOn);
+  const batch = await findOrCreatePurchasedBatch(supabase, recipeId, args.receivedOn, taxStatus);
 
   // Cold storage FIRST, and loudly. This is the write that makes the beer
   // exist for Export Bay, Configure Taps and the taproom grid.

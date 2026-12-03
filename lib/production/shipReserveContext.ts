@@ -83,9 +83,10 @@ export async function loadShipReserveContext(
   }
   const exportedByAllocation = sumExportedByAllocation(priorExports);
 
-  const { data: batchRows } = await supabase.from("brew_batches").select("id, status, source").in("id", inList);
+  const { data: batchRows } = await supabase.from("brew_batches").select("id, status, source, purchase_tax_status").in("id", inList);
   const statusById = new Map((batchRows ?? []).map((b) => [b.id as string, b.status as string]));
   const purchasedIds = new Set((batchRows ?? []).filter((b) => b.source === "purchased").map((b) => b.id as string));
+  const taxPaidIds = new Set((batchRows ?? []).filter((b) => b.source === "purchased" && b.purchase_tax_status === "tax_paid").map((b) => b.id as string));
 
   type ReserveAllocRow = { id: string; batch_id: string; channel: string; partner_id: string | null; percentage: number; written_off_at: string | null; commitments: { volume_bbl: number } | null };
   const allocInput = (r: ReserveAllocRow): AllocationInput => {
@@ -113,6 +114,7 @@ export async function loadShipReserveContext(
     status: statusById.get(bid) ?? "",
     allocations: allocsByBatch.get(bid) ?? [],
     purchased: purchasedIds.has(bid),
+    taxPaidPurchase: taxPaidIds.has(bid),
   }));
 
   type CandRow = { id: string; batch_id: string; channel: string; percentage: number; written_off_at: string | null; invoice_paid_at: string | null; commitments: { volume_bbl: number } | null; brew_batches: { created_at: string } };
@@ -218,8 +220,10 @@ export interface SimulatedShipment {
   overBbl: number;
   /** The partner has no creditable allocation for this beer at all. */
   noCommitment: boolean;
-  /** bbl of purchased (guest) beer sold outside any commitment: no booking, no home, no excise. */
+  /** bbl of purchased (guest) beer sold outside any commitment: no booking, no home. */
   purchasedBbl: number;
+  /** The part of `purchasedBbl` bought tax-paid, which ships with no excise. The rest was received in bond and is taxed. */
+  purchasedTaxPaidBbl: number;
   /**
    * Where the over-delivered bbl could take its share from, on the batch the
    * partner's contract allocation sits on (first contract candidate, else the
@@ -295,6 +299,9 @@ export async function simulateShipment(
   const purchasedBbl = Math.round(plan.credits.filter((c) => c.purchased).reduce((s, c) => s + c.bbl, 0) * 10000) / 10000;
   // A booking or a home lives on a brewed batch — never on a guest-beer placeholder.
   const purchasedIds = new Set(batches.filter((b) => b.purchased).map((b) => b.batchId));
+  const taxPaidIds = new Set(batches.filter((b) => b.purchased && b.taxPaidPurchase).map((b) => b.batchId));
+  const taxPaidDrawBbl = perBatchDrawBbl.filter((d) => taxPaidIds.has(d.batchId)).reduce((s, d) => s + d.drawBbl, 0);
+  const purchasedTaxPaidBbl = Math.round(Math.min(purchasedBbl, taxPaidDrawBbl) * 10000) / 10000;
   const brewedDraw = perBatchDrawBbl.filter((d) => !purchasedIds.has(d.batchId));
 
   // "No commitment" means no allocation of any creditable channel for this
@@ -367,5 +374,5 @@ export async function simulateShipment(
     book = await bookOnDrawn(overBbl, "no_commitment");
   }
 
-  return { plan, candidates, batches, perBatchDrawBbl, requestedBbl, lines: lineAvailability, overBbl, noCommitment, purchasedBbl, over, book };
+  return { plan, candidates, batches, perBatchDrawBbl, requestedBbl, lines: lineAvailability, overBbl, noCommitment, purchasedBbl, purchasedTaxPaidBbl, over, book };
 }

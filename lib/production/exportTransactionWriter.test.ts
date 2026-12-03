@@ -48,8 +48,9 @@ const FEDERAL: RateRow = {
  * Records every insert payload so tests can assert on exactly what was
  * persisted, not just that some mock fired.
  */
-function stubSupabase(rates: RateRow[], opts: { purchasedBatchIds?: string[] } = {}) {
+function stubSupabase(rates: RateRow[], opts: { purchasedBatchIds?: string[]; inBondBatchIds?: string[] } = {}) {
   const purchased = new Set(opts.purchasedBatchIds ?? []);
+  const inBond = new Set(opts.inBondBatchIds ?? []);
   const inserted: {
     export_transactions: Record<string, unknown>[];
     export_transaction_taxes: Record<string, unknown>[];
@@ -75,7 +76,13 @@ function stubSupabase(rates: RateRow[], opts: { purchasedBatchIds?: string[] } =
         eq: (_col: string, id: string) => { askedId = id; return b; },
         maybeSingle: () =>
           Promise.resolve({
-            data: askedId ? { source: purchased.has(askedId) ? "purchased" : "brewed" } : null,
+            data: !askedId
+              ? null
+              : inBond.has(askedId)
+                ? { source: "purchased", purchase_tax_status: "in_bond" }
+                : purchased.has(askedId)
+                  ? { source: "purchased", purchase_tax_status: "tax_paid" }
+                  : { source: "brewed", purchase_tax_status: null },
             error: null,
           }),
       };
@@ -216,7 +223,14 @@ describe("writeExportTransaction", () => {
 });
 
 describe("writeExportTransaction on a purchased (guest beer) batch", () => {
-  it("writes the row but computes no excise and no tax children", async () => {
+  it("taxes purchased beer received in bond exactly like house beer", async () => {
+    const { client, inserted } = stubSupabase([FEDERAL], { inBondBatchIds: ["bond-1"] });
+    await writeExportTransaction(client, { ...BASE_PARAMS, batchId: "bond-1" });
+    expect(inserted.export_transactions[0].total_excise_tax_usd).toBe(35);
+    expect(inserted.export_transaction_taxes).toHaveLength(1);
+  });
+
+  it("writes a tax-paid purchase's row but computes no excise and no tax children", async () => {
     const { client, inserted } = stubSupabase([FEDERAL], { purchasedBatchIds: ["guest-1"] });
     await writeExportTransaction(client, { ...BASE_PARAMS, batchId: "guest-1", channel: "taproom" });
     expect(inserted.export_transactions).toHaveLength(1);

@@ -1493,6 +1493,8 @@ function ShipModal({ group, inventoryLines, onClose, onDone }: {
     noCommitment?: boolean;
     /** Guest beer in this shipment: sold as it ships, no booking or share needed. */
     purchasedBbl?: number;
+    /** The part of it bought tax-paid — no excise. The rest was received in bond and is taxed. */
+    purchasedTaxPaidBbl?: number;
     over?: { bbl: number; shortBbl?: number; askBbl?: number; askShortBbl?: number; targetAllocationId: string | null; homes: HomesForBatch; auto?: { label: string; bbl: number }[] | null } | null;
     book?: { bbl: number; reason?: "no_commitment" | "off_batch"; homes: HomesForBatch | null; refusal: string | null } | null;
   } | null>(null);
@@ -1669,7 +1671,13 @@ function ShipModal({ group, inventoryLines, onClose, onDone }: {
           </div>
           {(preview?.purchasedBbl ?? 0) > 0.0001 && (
             <p className="text-xs text-secondary">
-              {preview!.purchasedBbl!.toFixed(2)} bbl is purchased beer — it ships as a distribution sale, with no booking and no excise.
+              {preview!.purchasedBbl!.toFixed(2)} bbl is purchased beer — it ships as a distribution sale, with no booking.{" "}
+              {(() => {
+                const inBond = preview!.purchasedBbl! - (preview!.purchasedTaxPaidBbl ?? 0);
+                if (inBond <= 0.0001) return "It was bought tax-paid, so no excise applies.";
+                if ((preview!.purchasedTaxPaidBbl ?? 0) <= 0.0001) return "It was received in bond, so excise applies.";
+                return `Excise applies to the ${inBond.toFixed(2)} bbl received in bond.`;
+              })()}
             </p>
           )}
           {book && (

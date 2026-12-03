@@ -61,6 +61,8 @@ export async function POST(req: NextRequest) {
     over: sim.over,
     // Guest beer in this shipment: sold as it ships, outside any commitment.
     purchasedBbl: sim.purchasedBbl,
+    // …of which this much was bought tax-paid (no excise); the rest is in bond and taxed.
+    purchasedTaxPaidBbl: sim.purchasedTaxPaidBbl,
     warnings: plan.warnings,
     insufficientStock: lineAvailability.some((l) => l.insufficient),
     // Single-line callers still read `available` as a bare number.
