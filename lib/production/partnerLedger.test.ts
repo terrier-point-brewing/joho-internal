@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildPartnerLedger, groupShipments, ledgerUnpaidInvoiceCents, type LedgerAllocationRow, type LedgerExportRow, type LedgerInput } from "./partnerLedger";
+import { buildPartnerLedger, dropCancelledShipments, groupShipments, ledgerUnpaidInvoiceCents, type LedgerAllocationRow, type LedgerExportRow, type LedgerInput } from "./partnerLedger";
 
 function alloc(over: Partial<LedgerAllocationRow>): LedgerAllocationRow {
   return {
@@ -76,6 +76,38 @@ describe("buildPartnerLedger", () => {
     expect(argus.unallocated).toHaveLength(1);
     expect(argus.unallocated_bbl).toBe(2.13);
     expect(argus.unallocated[0].lines[0].over_allocation).toBe(true);
+  });
+
+  it("guest beer is a plain sale: listed apart, never 'needs a home', its invoice still counts as unpaid", () => {
+    const ledger = buildPartnerLedger(base({
+      exports: [
+        exp({ id: "g1", shipment_id: "g", recipient_id: "fort", channel: "distribution", allocation_id: null, batch_id: "guest", batch_source: "purchased", volume_bbl: 3.33, invoice_id: "inv-g", status: "unpaid" }),
+        exp({ id: "g2", shipment_id: "g", recipient_id: "fort", channel: "distribution", allocation_id: null, batch_id: "guest", batch_source: "purchased", volume_bbl: 2.5, invoice_id: "inv-g", status: "unpaid" }),
+      ],
+      invoices: [{ id: "inv-g", invoice_number: "000093", invoice_date: "2026-12-03", status: "open", source: "square", invoice_type: "export_invoice", total_cents: 450728, square_invoice_id: null, allocation_id: null, square_status: null }],
+    }));
+    const fort = ledger.find((p) => p.partner_id === "fort")!;
+    expect(fort.unallocated).toHaveLength(0);
+    expect(fort.unallocated_bbl).toBe(0);
+    expect(fort.purchased).toHaveLength(1);
+    expect(fort.purchased_bbl).toBe(5.83);
+    expect(fort.purchased_uninvoiced_transaction_ids).toEqual([]);
+    expect(ledgerUnpaidInvoiceCents([fort])).toBe(450728);
+  });
+
+  it("a shipment revised away in full leaves nothing without a commitment; a partial revision leaves the rest", () => {
+    const rows = [
+      exp({ id: "o1", shipment_id: "old", allocation_id: null, is_ad_hoc: true, volume_bbl: 4, invoice_id: null }),
+      exp({ id: "m1", shipment_id: "mirror", allocation_id: null, volume_bbl: -4, invoice_id: null, source_ref: "revision:old" }),
+    ];
+    expect(dropCancelledShipments(rows)).toEqual([]);
+    const [argus] = buildPartnerLedger(base({ exports: rows }));
+    expect(argus.unallocated).toHaveLength(0);
+    expect(argus.unallocated_bbl).toBe(0);
+
+    const partial = [rows[0], { ...rows[1], volume_bbl: -1.5 }];
+    expect(dropCancelledShipments(partial)).toHaveLength(2);
+    expect(buildPartnerLedger(base({ exports: partial }))[0].unallocated_bbl).toBe(2.5);
   });
 
   it("back-charged deposits: charges roll into billed/paid and the state reads collecting", () => {

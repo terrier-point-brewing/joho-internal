@@ -31,7 +31,7 @@ export async function loadPartnerLedger(admin: SupabaseClient): Promise<LedgerPa
         deposit_amount_paid_cents, refund_amount_cents, refunded_at, written_off_at, written_off_bbl, write_off_note,
         brew_batches(batch_number, status, volume_bbl, beer_name)`),
     admin.from("export_transactions")
-      .select("id, shipment_id, batch_id, recipe_id, allocation_id, channel, recipient_id, variant_label, quantity, volume_bbl, status, invoice_id, is_ad_hoc, over_allocation, is_phantom, source_ref, created_at, shipped_before_deposit, brew_batches(batch_number), recipes(beer_name), packaging_variations!variation_id(name)")
+      .select("id, shipment_id, batch_id, recipe_id, allocation_id, channel, recipient_id, variant_label, quantity, volume_bbl, status, invoice_id, is_ad_hoc, over_allocation, is_phantom, source_ref, created_at, shipped_before_deposit, brew_batches(batch_number, source), recipes(beer_name), packaging_variations!variation_id(name)")
       .neq("channel", "taproom"),
   ]);
 
@@ -96,12 +96,13 @@ export async function loadPartnerLedger(admin: SupabaseClient): Promise<LedgerPa
     convertedByBatch,
     inTankByBatch,
     exports: ((exports_ ?? []) as unknown as Array<Omit<LedgerExportRow, "batch_number" | "recipe_name"> & {
-      brew_batches: { batch_number: string | null } | null;
+      brew_batches: { batch_number: string | null; source: string | null } | null;
       recipes: { beer_name: string } | null;
       packaging_variations: { name: string } | null;
     }>).map(({ brew_batches, recipes, packaging_variations, ...e }) => ({
       ...e,
       batch_number: brew_batches?.batch_number ?? null,
+      batch_source: brew_batches?.source ?? null,
       recipe_name: recipes?.beer_name ?? null,
       // The variation's CURRENT name; variant_label is the name on the day.
       variant_label: packaging_variations?.name ?? e.variant_label,

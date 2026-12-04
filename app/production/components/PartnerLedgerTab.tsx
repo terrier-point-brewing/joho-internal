@@ -516,8 +516,10 @@ export default function PartnerLedgerTab({ onNavigateToInvoice, focusCommitmentI
         .sort((x, y) => x.rank - y.rank || (x.c.desired_delivery_date ?? "9999").localeCompare(y.c.desired_delivery_date ?? "9999"));
       // Unallocated volume belongs to no recipe, so a recipe search leaves it out.
       const showUnallocated = view !== "open" && p.unallocated_bbl > 0.0001 && !recipeQ.trim();
-      if (rows.length === 0 && !showUnallocated) continue;
-      const rank = Math.min(...rows.map((r) => r.rank), p.unallocated_bbl > 0.0001 ? 1 : 99);
+      // Guest beer is a plain sale: it only needs attention while it is unbilled.
+      const showPurchased = !recipeQ.trim() && (view === "all" ? p.purchased.length > 0 : view === "attention" && p.purchased_uninvoiced_transaction_ids.length > 0);
+      if (rows.length === 0 && !showUnallocated && !showPurchased) continue;
+      const rank = Math.min(...rows.map((r) => r.rank), p.unallocated_bbl > 0.0001 ? 1 : 99, p.purchased_uninvoiced_transaction_ids.length > 0 ? 2 : 99);
       out.push({ partner: p, rows, rank });
     }
     return out.sort((a, b) => a.rank - b.rank || a.partner.company_name.localeCompare(b.partner.company_name));
@@ -526,9 +528,9 @@ export default function PartnerLedgerTab({ onNavigateToInvoice, focusCommitmentI
   const summary = useMemo(() => {
     const all = ledger.flatMap((p) => p.commitments);
     const attention = all.filter((c) => attentionRank(c) < 99).length
-      + ledger.filter((p) => p.unallocated_bbl > 0.0001).length;
+      + ledger.filter((p) => p.unallocated_bbl > 0.0001 || p.purchased_uninvoiced_transaction_ids.length > 0).length;
     const uninvoiced = all.reduce((s, c) => s + c.totals.uninvoiced_bbl, 0)
-      + ledger.reduce((s, p) => s + p.unallocated.filter(isUninvoicedShipment).reduce((x, u) => x + u.volume_bbl, 0), 0);
+      + ledger.reduce((s, p) => s + [...p.unallocated, ...p.purchased].filter(isUninvoicedShipment).reduce((x, u) => x + u.volume_bbl, 0), 0);
     return {
       attention,
       remainingBbl: all.filter((c) => c.stage === "open").reduce((s, c) => s + c.totals.remaining_bbl, 0),
@@ -611,25 +613,49 @@ export default function PartnerLedgerTab({ onNavigateToInvoice, focusCommitmentI
                 </span>
               </div>
             ),
-            footer: view !== "open" && p.unallocated_bbl > 0.0001 && (
-              <div className="px-3 sm:px-4 py-3">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[var(--cat-amber-fg)]">
-                    Shipped without a commitment <span className="font-normal normal-case tracking-normal text-muted">— {bbl(p.unallocated_bbl)} bbl that needs a home</span>
-                  </div>
-                  {canOperate && p.unallocated_uninvoiced_transaction_ids.length > 0 && (
-                    <button type="button" className="btn-primary btn-xxs" onClick={() => setInvoiceFor(p.unallocated_uninvoiced_transaction_ids)}>
-                      Generate invoice
-                    </button>
+            footer: (() => {
+              const showUnallocated = view !== "open" && p.unallocated_bbl > 0.0001;
+              const showPurchased = view === "all" ? p.purchased.length > 0 : view === "attention" && p.purchased_uninvoiced_transaction_ids.length > 0;
+              if (!showUnallocated && !showPurchased) return null;
+              return (
+                <div className="px-3 sm:px-4 py-3 space-y-4">
+                  {showUnallocated && (
+                    <div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-[var(--cat-amber-fg)]">
+                          Shipped without a commitment <span className="font-normal normal-case tracking-normal text-muted">— {bbl(p.unallocated_bbl)} bbl that needs a home</span>
+                        </div>
+                        {canOperate && p.unallocated_uninvoiced_transaction_ids.length > 0 && (
+                          <button type="button" className="btn-primary btn-xxs" onClick={() => setInvoiceFor(p.unallocated_uninvoiced_transaction_ids)}>
+                            Generate invoice
+                          </button>
+                        )}
+                      </div>
+                      <ShipmentRows
+                        shipments={p.unallocated}
+                        onOpenInvoice={onNavigateToInvoice}
+                        onRehome={canOperate ? (shipment) => setRehome({ partner: p, shipment }) : undefined}
+                      />
+                    </div>
+                  )}
+                  {showPurchased && (
+                    <div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-1.5">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                          Guest beer sold <span className="font-normal normal-case tracking-normal">— {bbl(p.purchased_bbl)} bbl, a plain sale with no commitment</span>
+                        </div>
+                        {canOperate && p.purchased_uninvoiced_transaction_ids.length > 0 && (
+                          <button type="button" className="btn-primary btn-xxs" onClick={() => setInvoiceFor(p.purchased_uninvoiced_transaction_ids)}>
+                            Generate invoice
+                          </button>
+                        )}
+                      </div>
+                      <ShipmentRows shipments={p.purchased} onOpenInvoice={onNavigateToInvoice} />
+                    </div>
                   )}
                 </div>
-                <ShipmentRows
-                  shipments={p.unallocated}
-                  onOpenInvoice={onNavigateToInvoice}
-                  onRehome={canOperate ? (shipment) => setRehome({ partner: p, shipment }) : undefined}
-                />
-              </div>
-            ),
+              );
+            })(),
           }))}
           cols={[
             {
