@@ -348,6 +348,7 @@ function ScenarioCompare({ run, assumptions, drivers, onUse }: {
 
   const lines: { label: string; cell: (r: (typeof results)[number]) => React.ReactNode }[] = [
     { label: `Revenue, next ${horizon.length} months`, cell: (r) => <Money cents={r.forecast.pl ? sumOver(r.forecast.pl.revenueCentsByMonth, horizon) : null} /> },
+    { label: `Operating income, next ${horizon.length} months`, cell: (r) => <Money cents={r.forecast.pl ? sumOver(r.forecast.pl.operatingCentsByMonth, horizon) : null} /> },
     { label: `Net income, next ${horizon.length} months`, cell: (r) => <Money cents={r.forecast.pl ? sumOver(r.forecast.pl.netCentsByMonth, horizon) : null} /> },
     {
       label: "Shipments",
@@ -514,6 +515,7 @@ export function ForecastOverview({ scenario, drivers, statement, assumptions, on
         {headline && (
           <>
             <span>{cashFlowNames ? "Cash in from sales" : "Revenue"} <Money cents={sumOver(headline.revenueCentsByMonth, months)} plain /></span>
+            {!cashFlowNames && <span>Operating income <Money cents={sumOver(headline.operatingCentsByMonth, months)} /></span>}
             <span>{cashFlowNames ? "Net operating cash" : "Net income"} <Money cents={sumOver(headline.netCentsByMonth, months)} /></span>
             <span>
               Shipments{" "}

@@ -150,6 +150,8 @@ export interface ForecastResult {
   /** How each line was forecast, keyed by `methodKey`. */
   methodByKey: Record<string, string>;
   revenueCentsByMonth: Record<string, number>;
+  /** Revenue less cost of goods sold and operating expenses — the statement's Operating Income line. Other income and other expenses sit below it. */
+  operatingCentsByMonth: Record<string, number>;
   netCentsByMonth: Record<string, number>;
   /** Projected shipped bbl, all channels. */
   shippedBblByMonth: Record<string, number>;

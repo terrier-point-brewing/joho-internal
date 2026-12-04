@@ -42,6 +42,8 @@ import {
 
 const TRAILING_WINDOW = 3;
 const PL_SECTIONS: ReadonlySet<string> = new Set(["revenue", "other_income", "cogs", "expenses", "other_expense"]);
+/** What Operating Income sums, as buildTree.ts defines the line: other income and other expenses sit below it. */
+const OPERATING_SECTIONS: ReadonlySet<string> = new Set(["revenue", "cogs", "expenses"]);
 /** A line whose recent months sit within this share of their mean is treated as a fixed cost. */
 const STEADY_TOLERANCE = 0.05;
 
@@ -345,14 +347,17 @@ export function buildForecast(input: BuildForecastInput): ForecastResult | null 
   }
 
   const revenueCentsByMonth: Record<string, number> = {};
+  const operatingCentsByMonth: Record<string, number> = {};
   const netCentsByMonth: Record<string, number> = {};
   for (const m of addedKeys) {
     revenueCentsByMonth[m] = 0;
+    operatingCentsByMonth[m] = 0;
     netCentsByMonth[m] = 0;
     for (const row of merged) {
       if (!PL_SECTIONS.has(row.statementSection)) continue;
       const cents = row.amountCentsByMonth[m] ?? 0;
       netCentsByMonth[m] += cents;
+      if (OPERATING_SECTIONS.has(row.statementSection)) operatingCentsByMonth[m] += cents;
       if (row.statementSection === "revenue") revenueCentsByMonth[m] += cents;
     }
   }
@@ -401,6 +406,7 @@ export function buildForecast(input: BuildForecastInput): ForecastResult | null 
     rows: merged,
     methodByKey,
     revenueCentsByMonth,
+    operatingCentsByMonth,
     netCentsByMonth,
     shippedBblByMonth,
     cashEndCentsByMonth,
@@ -575,6 +581,7 @@ export function buildBalanceSheetForecast(input: BalanceSheetForecastInput): For
     rows: merged,
     methodByKey,
     revenueCentsByMonth: {},
+    operatingCentsByMonth: {},
     netCentsByMonth: {},
     shippedBblByMonth: {},
     cashEndCentsByMonth: null,

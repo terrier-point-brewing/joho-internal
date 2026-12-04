@@ -153,6 +153,15 @@ describe("buildForecast", () => {
     expect(result.netCentsByMonth["2027-01"]).toBe(run().result.netCentsByMonth["2027-01"] - 52_000);
   });
 
+  it("operating income stops above other expenses, as the statement's own line does", () => {
+    const { result, at } = run();
+    for (const m of ["2026-12", "2027-01"]) {
+      // Depreciation is the only line below Operating Income in these rows.
+      expect(result.operatingCentsByMonth[m]).toBe(result.netCentsByMonth[m] - at("depr", m));
+      expect(at("depr", m)).toBeLessThan(0);
+    }
+  });
+
   it("projects cash on the cash-flow statement only, and slips collections", () => {
     expect(run().result.cashEndCentsByMonth).toBeNull();
     const cf = run({}, "cash_flow");
