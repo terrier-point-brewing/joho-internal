@@ -628,7 +628,9 @@ export function toPortalHistory(ledger: LedgerPartner | undefined, excise: Partn
   // sat in a filed excise period: the original, and a negative mirror that
   // cancels it. Neither ever happened as far as the partner is concerned — the
   // corrected shipment is its own, separate row. Drop both.
-  const everyShipment = [...ledger.commitments.flatMap((c) => c.shipments), ...ledger.unallocated];
+  // Guest beer has no deal; to the partner it is simply other beer they received.
+  const loose = [...ledger.unallocated, ...(ledger.purchased ?? [])];
+  const everyShipment = [...ledger.commitments.flatMap((c) => c.shipments), ...loose];
   const erased = new Set(everyShipment.map((s) => s.reverses_shipment_id).filter((id): id is string => !!id));
   const real = (s: LedgerPartner["unallocated"][number]) =>
     !s.reverses_shipment_id && s.kind !== "revision" && s.kind !== "reversal" && !(s.shipment_id && erased.has(s.shipment_id));
@@ -662,7 +664,7 @@ export function toPortalHistory(ledger: LedgerPartner | undefined, excise: Partn
   };
   const folded = new Map<string, LedgerPartner["unallocated"]>();
   const strays: LedgerPartner["unallocated"] = [];
-  for (const s of ledger.unallocated) {
+  for (const s of loose) {
     const dealId = dealForBatch(s.batch_id);
     if (dealId) (folded.get(dealId) ?? folded.set(dealId, []).get(dealId)!).push(s);
     else strays.push(s);

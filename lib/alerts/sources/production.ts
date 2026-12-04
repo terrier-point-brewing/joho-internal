@@ -193,6 +193,15 @@ export const partnerDeals: AlertSource = {
           severity: "info",
         });
       }
+      if (p.purchased_uninvoiced_transaction_ids.length > 0) {
+        items.push({
+          key: `deal-purchased:${p.partner_id}`,
+          title: `${p.company_name} — ${bbl(p.purchased_bbl)} guest beer sold, not invoiced`,
+          detail: `${plural(p.purchased_uninvoiced_transaction_ids.length, "shipment line")} to bill from the ledger.`,
+          href: "/production/export",
+          severity: "info",
+        });
+      }
     }
     return items;
   },

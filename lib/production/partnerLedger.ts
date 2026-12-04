@@ -80,6 +80,8 @@ export interface LedgerExportRow extends ExportVolumeRow {
   is_phantom: boolean | null;
   source_ref: string | null;
   created_at: string;
+  /** brew_batches.source of the drawn batch — "purchased" for guest beer. */
+  batch_source?: string | null;
   /** Credited a contract allocation whose deposit was unpaid at ship time. */
   shipped_before_deposit?: boolean | null;
 }
@@ -250,6 +252,13 @@ export interface LedgerPartner {
   unallocated: LedgerShipment[];
   unallocated_bbl: number;
   unallocated_uninvoiced_transaction_ids: string[];
+  /**
+   * Purchased (guest) beer sold to this partner. A plain sale: it never has a
+   * commitment and never needs a home, so it is kept apart from `unallocated`.
+   */
+  purchased: LedgerShipment[];
+  purchased_bbl: number;
+  purchased_uninvoiced_transaction_ids: string[];
   totals: LedgerCommitmentTotals;
 }
 
@@ -276,6 +285,29 @@ function shipmentKind(rows: LedgerExportRow[]): LedgerShipment["kind"] {
   if (ref.startsWith("refund:")) return "refund";
   if (ref.startsWith("revision:")) return "revision";
   return "reversal";
+}
+
+/**
+ * A shipment that was later revised away leaves the original and a negative
+ * mirror behind. When the two net to nothing, no beer is out there without a
+ * home — drop both. A partial revision still leaves beer out, so it stays.
+ * Exported for tests.
+ */
+export function dropCancelledShipments(rows: LedgerExportRow[]): LedgerExportRow[] {
+  const revised = (r: LedgerExportRow) => (r.source_ref?.startsWith("revision:") ? r.source_ref.slice("revision:".length) : null);
+  const netByShipment = new Map<string, number>();
+  const mirrored = new Set<string>();
+  for (const r of rows) {
+    const target = revised(r);
+    const key = target ?? r.shipment_id;
+    if (!key) continue;
+    if (target) mirrored.add(target);
+    netByShipment.set(key, (netByShipment.get(key) ?? 0) + Number(r.volume_bbl ?? 0));
+  }
+  return rows.filter((r) => {
+    const key = revised(r) ?? r.shipment_id;
+    return !(key && mirrored.has(key) && Math.abs(netByShipment.get(key) ?? 0) < 0.0001);
+  });
 }
 
 /** Group export rows into shipments (one shipment_id = one drop). Exported for tests. */
@@ -461,12 +493,16 @@ export function buildPartnerLedger(input: LedgerInput): LedgerPartner[] {
       })
       .sort((a, b) => (a.desired_delivery_date ?? "9999").localeCompare(b.desired_delivery_date ?? "9999"));
 
-    const unallocatedRows = input.exports.filter((e) => e.recipient_id === p.id && !e.allocation_id && e.channel !== "taproom");
+    const uncreditedRows = input.exports.filter((e) => e.recipient_id === p.id && !e.allocation_id && e.channel !== "taproom");
+    // Guest beer is a plain sale, not beer waiting for a commitment.
+    const purchasedRows = uncreditedRows.filter((e) => e.batch_source === "purchased");
+    const unallocatedRows = dropCancelledShipments(uncreditedRows.filter((e) => e.batch_source !== "purchased"));
     const unallocated = groupShipments(unallocatedRows, invoiceById);
+    const purchased = groupShipments(purchasedRows, invoiceById);
     const totals = emptyTotals();
     for (const c of commitments) addTotals(totals, c.totals);
 
-    if (commitments.length === 0 && unallocated.length === 0) continue;
+    if (commitments.length === 0 && unallocated.length === 0 && purchased.length === 0) continue;
     const allocationsByBatch: LedgerPartner["allocations_by_batch"] = {};
     for (const c of commitments) {
       for (const a of c.allocations) {
@@ -483,6 +519,9 @@ export function buildPartnerLedger(input: LedgerInput): LedgerPartner[] {
       unallocated,
       unallocated_bbl: r2(unallocatedRows.reduce((s, r) => s + Number(r.volume_bbl ?? 0), 0)),
       unallocated_uninvoiced_transaction_ids: unallocatedRows.filter((r) => !r.invoice_id && r.status === "invoice_required").map((r) => r.id),
+      purchased,
+      purchased_bbl: r2(purchasedRows.reduce((s, r) => s + Number(r.volume_bbl ?? 0), 0)),
+      purchased_uninvoiced_transaction_ids: purchasedRows.filter((r) => !r.invoice_id && r.status === "invoice_required").map((r) => r.id),
       totals,
     });
   }
@@ -509,6 +548,7 @@ export function ledgerUnpaidInvoiceCents(partners: LedgerPartner[]): number {
       for (const a of c.allocations) { add(a.deposit.invoice); a.deposit.backcharge_invoices.forEach(add); }
     }
     p.unallocated.forEach((s) => add(s.invoice));
+    p.purchased.forEach((s) => add(s.invoice));
   }
   let cents = 0;
   for (const inv of byId.values()) if (inv.status !== "paid" && inv.status !== "voided") cents += inv.total_cents;

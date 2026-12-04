@@ -29,7 +29,7 @@ describe("toPortalHistory", () => {
   const shared = inv("inv-shared", "paid", 100_000);
   const unpaid = inv("inv-open", "open", 40_000, "2026-09-01");
   const ledger = {
-    partner_id: "p", company_name: "Fortnight", allocations_by_batch: {}, unallocated_bbl: 1, unallocated_uninvoiced_transaction_ids: [], totals: totals(),
+    partner_id: "p", company_name: "Fortnight", allocations_by_batch: {}, unallocated_bbl: 1, unallocated_uninvoiced_transaction_ids: [], purchased: [], purchased_bbl: 0, purchased_uninvoiced_transaction_ids: [], totals: totals(),
     unallocated: [shipment("2026-07-04", 1, null)],
     commitments: [
       deal({ id: "old", received_on: "2026-05-01", export_invoices: [shared], shipments: [shipment("2026-06-10", 5, shared)], totals: totals({ shipped_bbl: 5 }) }),
@@ -88,7 +88,7 @@ describe("toPortalHistory", () => {
 describe("toPortalHistory — corrections, returns and shrinkage", () => {
   const paid = inv("inv-2kegs", "paid", 34_323, "2026-08-21");
   const ledger = {
-    partner_id: "p", company_name: "Fortnight", allocations_by_batch: {}, unallocated_bbl: 0, unallocated_uninvoiced_transaction_ids: [], totals: totals(),
+    partner_id: "p", company_name: "Fortnight", allocations_by_batch: {}, unallocated_bbl: 0, unallocated_uninvoiced_transaction_ids: [], purchased: [], purchased_bbl: 0, purchased_uninvoiced_transaction_ids: [], totals: totals(),
     // Entered as 8 half-kegs on Jul 30; corrected Aug 21 to 2. The period was
     // filed, so the original stays and a negative mirror cancels it.
     unallocated: [
@@ -173,7 +173,7 @@ describe("toPortalHistory — a shipment is what the partner received", () => {
   const line = (label: string, quantity: number, volume_bbl: number, over = false) =>
     ({ variant_label: label, quantity, volume_bbl, over_allocation: over, is_ad_hoc: false, shipped_before_deposit: false });
   const ledger = {
-    partner_id: "p", company_name: "Argus", unallocated_bbl: 0.14, unallocated_uninvoiced_transaction_ids: [], totals: totals(),
+    partner_id: "p", company_name: "Argus", unallocated_bbl: 0.14, unallocated_uninvoiced_transaction_ids: [], purchased: [], purchased_bbl: 0, purchased_uninvoiced_transaction_ids: [], totals: totals(),
     allocations_by_batch: { "hop-roar-batch": [{ allocation_id: "a-hr", commitment_id: "hop-roar", recipe_name: "Hop Roar", batch_number: "B-070" }] },
     // The 21-case drop outran the deal's share of what had packaged, so the
     // ledger holds it as 19.6 credited + 1.4 uncredited on the same shipment id.
