@@ -119,6 +119,16 @@ export default function DraftStatsHelp({
         />
 
         <Action
+          button="Trade taps"
+          when="A keg that's already pouring moves to a different tap"
+          steps={[
+            <>Press <Btn>Trade taps</Btn> on either tap and pick the other one. An empty tap works too.</>,
+            <><span className="font-medium">Rename both taps&rsquo; Draft Restock lines in Square</span> to match.</>,
+          ]}
+          note="Works right away. Do not ring Draft Restock — no new keg went on, and nothing is written off."
+        />
+
+        <Action
           button="Cancel"
           when="Queued the wrong thing"
           steps={[
