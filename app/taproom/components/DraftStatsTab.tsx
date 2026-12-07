@@ -261,6 +261,15 @@ export default function DraftStatsTab() {
   const [swapError, setSwapError] = useState<string | null>(null);
   const [cancellingSwap, setCancellingSwap] = useState<string | null>(null);
 
+  // ── Trade taps ──────────────────────────────────────────────────────────────
+  // Two kegs already pouring change places (or one moves to an empty tap). Unlike
+  // everything above this is immediate and books nothing: no keg left cold
+  // storage, so there is no ring to wait for.
+  const [tradeTap, setTradeTap] = useState<number | null>(null);
+  const [tradeWith, setTradeWith] = useState("");
+  const [tradeSubmitting, setTradeSubmitting] = useState(false);
+  const [tradeError, setTradeError] = useState<string | null>(null);
+
   // Variations belonging to the chosen "Draft Restock" Square item, for the
   // per-tap dropdowns. Empty until an item is selected.
   const restockVariations = catalogVariations.filter((v) => v.item_id === restockItemId);
@@ -495,6 +504,47 @@ export default function DraftStatsTab() {
       alert(err instanceof Error ? err.message : "Could not cancel the swap");
     } finally {
       setCancellingSwap(null);
+    }
+  }
+
+  const tradeSourceTap = tradeTap != null ? stats?.taps.find((t) => t.tap_number === tradeTap) : undefined;
+  const tradeTargetTap = tradeWith ? stats?.taps.find((t) => t.tap_number === Number(tradeWith)) : undefined;
+  // A tap with a change queued can't trade: that note froze what is coming off it.
+  const tradeChoices = (stats?.taps ?? []).filter((t) => t.tap_number !== tradeTap && !t.queued_swap);
+
+  function openTrade(tapNumber: number) {
+    setTradeTap(tapNumber);
+    setTradeWith("");
+    setTradeError(null);
+  }
+
+  function closeTrade() {
+    setTradeTap(null);
+    setTradeError(null);
+  }
+
+  async function submitTrade(e: React.FormEvent) {
+    e.preventDefault();
+    if (tradeTap == null || !tradeWith) return;
+    setTradeSubmitting(true);
+    setTradeError(null);
+    try {
+      const res = await fetch("/api/taproom/tap-trades", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tap_a: tradeTap, tap_b: Number(tradeWith) }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error ?? "Could not trade the taps");
+      closeTrade();
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.taproom.draftStats() }),
+        qc.invalidateQueries({ queryKey: queryKeys.taproom.tapConfig() }),
+      ]);
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : "Could not trade the taps");
+    } finally {
+      setTradeSubmitting(false);
     }
   }
 
@@ -922,6 +972,13 @@ export default function DraftStatsTab() {
                         )
                       )
                     )}
+                    {/* Needs no Draft Restock line — a trade books nothing, so it
+                        is offered on any tap with a keg and no change queued. */}
+                    {tap.recipe_id && !tap.queued_swap && (
+                      <button onClick={() => openTrade(tapNum)} className="btn-secondary btn-xxs">
+                        Trade taps
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1043,6 +1100,73 @@ export default function DraftStatsTab() {
               onCancel={closeSwap}
               label="Save"
               disabled={!swapRecipeId || !swapKegId}
+            />
+          </form>
+        </Modal>
+      )}
+
+      {/* ── Trade taps confirm ── */}
+      {tradeTap != null && (
+        <Modal title={`Trade taps — Tap ${tradeTap}`} onClose={closeTrade}>
+          <form onSubmit={submitTrade} className="space-y-4">
+            <p className="text-xs text-muted">
+              For a keg that is already pouring and moves to another tap. Takes effect right away —
+              no Draft Restock to ring, and nothing is written off.
+            </p>
+
+            <Field label="Keg on this tap">
+              <p className="text-sm text-body">{tradeSourceTap?.beer_name ?? "—"}</p>
+            </Field>
+
+            <Field label="Trade with" required>
+              <select
+                className="inp w-full"
+                value={tradeWith}
+                required
+                onChange={(e) => setTradeWith(e.target.value)}
+              >
+                <option value="">— select tap —</option>
+                {tradeChoices.map((t) => (
+                  <option key={t.tap_number} value={t.tap_number}>
+                    Tap {t.tap_number} · {t.beer_name ?? "empty"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            {tradeTargetTap && (
+              <Banner tone="info">
+                {tradeTargetTap.recipe_id ? (
+                  <>
+                    <span className="font-medium">{tradeSourceTap?.beer_name}</span> moves to Tap {tradeTargetTap.tap_number},
+                    and <span className="font-medium">{tradeTargetTap.beer_name}</span> moves to Tap {tradeTap}.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium">{tradeSourceTap?.beer_name}</span> moves to Tap {tradeTargetTap.tap_number}.
+                    Tap {tradeTap} becomes empty.
+                  </>
+                )}
+              </Banner>
+            )}
+
+            {/* Same manual step as a beer swap: the lines are named in Square,
+                and a stale name is how the wrong tap gets rung next time. */}
+            {tradeTargetTap && (
+              <Banner tone="accent">
+                Reminder: rename the Draft Restock lines for{" "}
+                <span className="font-medium">Tap {tradeTap}</span> and{" "}
+                <span className="font-medium">Tap {tradeTargetTap.tap_number}</span> in Square to match.
+              </Banner>
+            )}
+
+            {tradeError && <Banner>{tradeError}</Banner>}
+
+            <ModalActions
+              submitting={tradeSubmitting}
+              onCancel={closeTrade}
+              label="Trade"
+              disabled={!tradeWith}
             />
           </form>
         </Modal>
