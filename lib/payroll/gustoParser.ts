@@ -15,10 +15,23 @@
  * own row plus those six sub-row labels — are the complete set observed
  * across every export in the payroll-gl-reports bucket as of 2026-08-03; an
  * unrecognised label is dropped, so a new Gusto pay type has to be added
- * here deliberately. The label for these sub-rows lives in the
- * "Pay Type" column position (index 7) — verified directly against the
- * real export; the first sub-row of a block also carries the literal
- * "Totals" in the "Job" column position (index 6), which is not used here.
+ * here deliberately.
+ *
+ * ── Two layouts, both read BY HEADER NAME ───────────────────────────────────
+ * Gusto ships this report in two shapes and gives no warning which one a
+ * given download is:
+ *   long  one row per employee plus blank-Last-Name sub-rows, the pay type in
+ *         a "Pay Type" column and its money in "Amount" (described above).
+ *   wide  one row per employee and nothing else, each pay type its own column
+ *         — "Regular (Amount)", "Bonus", "Cash Tips", "Paycheck Tips" — closed
+ *         by a "Gross Earnings" column.
+ * Columns are located by their header text, never by position: the two
+ * layouts put "Employee Taxes", "Check Amount" and the rest at different
+ * indexes, and a positional read of the wide layout once booked the period's
+ * Cash Tips as the entire payroll. A file whose header matches neither layout,
+ * or that lacks a column this parser needs, is REJECTED — a wrong total that
+ * looks like a number is worse than an upload that fails.
+ *
  * A "Payroll Totals" row (and everything after it) is the file's own
  * grand-total/by-job-title trailer, not employee data, and is excluded.
  *
@@ -31,22 +44,38 @@
  * not meant to be; see ExpectedDebits for why.
  */
 
-// ── Column positions in the per-employee data rows (0-indexed, after the
-// header row) — see the export's own header for the full list. ──────────
-const COL = {
-  lastName: 0,
-  firstName: 1,
-  department: 2,
-  job: 6,
-  payType: 7,
-  amount: 10,
-  employeeTaxes: 11,
-  employerTaxes: 17,
-  netPay: 22,
-  reimbursements: 23,
-  donations: 24,
-  checkAmount: 25,
-} as const;
+// ── Columns, by header name ────────────────────────────────────────────────
+
+/** Needed whichever layout the file is in. */
+const COMMON_COLUMNS = [
+  "Last Name",
+  "First Name",
+  "Department",
+  "Employee Taxes",
+  "Employer Taxes",
+  "Reimbursements",
+  "Check Amount",
+] as const;
+
+/** The wide layout's closing earnings column — its presence IS the layout. */
+const WIDE_GROSS_COLUMN = "Gross Earnings";
+
+/** Wide-layout columns left of "Gross Earnings" that describe the employee
+ *  rather than pay. Everything else in that span is an earnings column. */
+const WIDE_IDENTITY_COLUMNS = new Set([
+  "Last Name",
+  "First Name",
+  "Department",
+  "Work Address",
+  "Employee Type",
+  "Payment",
+  "Job",
+]);
+
+/** Compensation Gusto reports outside Regular pay. All three are already
+ *  inside Check Amount / Employee Taxes / Employer Taxes — so they belong in
+ *  gross wages, and folding them in changes no expected debit. */
+const EXTRA_WAGE_LABELS = new Set(["Bonus", "Commission", "Additional Earnings"]);
 
 export interface ParsedGustoEmployee {
   lastName: string;
@@ -195,6 +224,153 @@ function toIsoDate(mmddyyyy: string): string | null {
   return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
 }
 
+interface ParsedRows {
+  employees: ParsedGustoEmployee[];
+  wageSubRowCents: Map<string, number>;
+}
+
+/** Long layout: an employee row carrying Regular pay, then blank-Last-Name
+ *  sub-rows labelled in "Pay Type". */
+function parseLongRows(
+  rows: string[][],
+  columnIndex: Map<string, number>,
+  col: (name: string) => number,
+): ParsedRows {
+  const employees: ParsedGustoEmployee[] = [];
+  const wageSubRowCents = new Map<string, number>();
+  const jobCol = columnIndex.get("Job");
+
+  for (const row of rows) {
+    const lastName = cell(row, col("Last Name"));
+    if (lastName === "Payroll Totals") break; // grand-total row + trailer that follows
+
+    if (lastName) {
+      employees.push({
+        lastName,
+        firstName: cell(row, col("First Name")),
+        department: cell(row, col("Department")),
+        job: (jobCol === undefined ? "" : cell(row, jobCol)) || null,
+        payType: cell(row, col("Pay Type")) || null,
+        grossAmountCents: parseAmountCents(cell(row, col("Amount"))),
+        employerTaxCents: parseAmountCents(cell(row, col("Employer Taxes"))),
+        paycheckTipsCents: 0,
+        bonusCents: 0,
+        // Cash columns live ONLY on the employee's own row — the blank-Last-Name
+        // sub-rows leave every one of them empty (verified against the real
+        // export), so they are read here and never accumulated below. That also
+        // means tips need no special handling: Gusto computes Check Amount on
+        // the employee's total earnings, tips included.
+        employeeTaxCents: parseAmountCents(cell(row, col("Employee Taxes"))),
+        checkAmountCents: parseAmountCents(cell(row, col("Check Amount"))),
+        reimbursementsCents: parseAmountCents(cell(row, col("Reimbursements"))),
+      });
+      continue;
+    }
+
+    // Blank-Last-Name sub-row belonging to the most recently started employee.
+    const current = employees[employees.length - 1];
+    if (!current) continue; // stray sub-row before any employee block — ignore
+
+    const label = cell(row, col("Pay Type"));
+    if (EXTRA_WAGE_LABELS.has(label)) {
+      const amountCents = parseAmountCents(cell(row, col("Amount")));
+      current.grossAmountCents += amountCents;
+      if (label === "Bonus") current.bonusCents += amountCents;
+      wageSubRowCents.set(label, (wageSubRowCents.get(label) ?? 0) + amountCents);
+    } else if (label === "Paycheck Tips") {
+      current.paycheckTipsCents += parseAmountCents(cell(row, col("Amount")));
+    }
+    // Cash Tips (never moves company money) and Gross (would double-count) — excluded.
+  }
+
+  return { employees, wageSubRowCents };
+}
+
+/** Wide layout: one row per employee, each pay type its own column.
+ *
+ *  Every column between the identity columns and "Gross Earnings" is an
+ *  earnings column, named either "<Label> (Amount)" — alongside "(Hours)" and
+ *  "(Rate)" companions, which carry no money — or just "<Label>". The label is
+ *  the same vocabulary the long layout puts in "Pay Type", and is routed the
+ *  same way. Two guards keep a new Gusto pay type from being mis-booked:
+ *  a label this parser does not know that carries money is rejected by name,
+ *  and each employee's routed earnings must add back to their own
+ *  "Gross Earnings". */
+function parseWideRows(rows: string[][], header: string[], col: (name: string) => number): ParsedRows {
+  const grossCol = col(WIDE_GROSS_COLUMN);
+  const earningsCols: { label: string; index: number }[] = [];
+  for (let index = 0; index < grossCol; index++) {
+    const name = header[index];
+    if (!name || WIDE_IDENTITY_COLUMNS.has(name)) continue;
+    const suffixed = name.match(/^(.*) \((Hours|Rate|Amount)\)$/);
+    if (suffixed && suffixed[2] !== "Amount") continue; // hours and rates are not money
+    earningsCols.push({ label: suffixed ? suffixed[1].trim() : name, index });
+  }
+
+  const employees: ParsedGustoEmployee[] = [];
+  const wageSubRowCents = new Map<string, number>();
+  const unknownLabels = new Set<string>();
+
+  for (const row of rows) {
+    const lastName = cell(row, col("Last Name"));
+    if (lastName === "Payroll Totals") break;
+    if (!lastName) continue; // the wide layout has no sub-rows
+
+    let grossAmountCents = 0;
+    let paycheckTipsCents = 0;
+    let cashTipsCents = 0;
+    let bonusCents = 0;
+    for (const { label, index } of earningsCols) {
+      const raw = cell(row, index);
+      const amountCents = parseAmountCents(raw);
+      if (label === "Regular") {
+        grossAmountCents += amountCents;
+      } else if (EXTRA_WAGE_LABELS.has(label)) {
+        grossAmountCents += amountCents;
+        if (label === "Bonus") bonusCents += amountCents;
+        if (raw) wageSubRowCents.set(label, (wageSubRowCents.get(label) ?? 0) + amountCents);
+      } else if (label === "Paycheck Tips") {
+        paycheckTipsCents += amountCents;
+      } else if (label === "Cash Tips") {
+        cashTipsCents += amountCents; // never moves company money — only used for the tie-back below
+      } else if (amountCents !== 0) {
+        unknownLabels.add(label);
+      }
+    }
+
+    const reportedGrossCents = parseAmountCents(cell(row, grossCol));
+    const routedCents = grossAmountCents + paycheckTipsCents + cashTipsCents;
+    if (unknownLabels.size === 0 && Math.abs(routedCents - reportedGrossCents) > 1) {
+      throw new Error(
+        `Gusto payroll journal CSV does not add up for ${cell(row, col("First Name"))} ${lastName}: earnings columns total ${(routedCents / 100).toFixed(2)} but "${WIDE_GROSS_COLUMN}" is ${(reportedGrossCents / 100).toFixed(2)}`,
+      );
+    }
+
+    employees.push({
+      lastName,
+      firstName: cell(row, col("First Name")),
+      department: cell(row, col("Department")),
+      job: null, // the wide layout has no Job column
+      payType: grossAmountCents !== 0 || paycheckTipsCents !== 0 ? "Regular" : null,
+      grossAmountCents,
+      employerTaxCents: parseAmountCents(cell(row, col("Employer Taxes"))),
+      paycheckTipsCents,
+      bonusCents,
+      employeeTaxCents: parseAmountCents(cell(row, col("Employee Taxes"))),
+      checkAmountCents: parseAmountCents(cell(row, col("Check Amount"))),
+      reimbursementsCents: parseAmountCents(cell(row, col("Reimbursements"))),
+    });
+  }
+
+  if (unknownLabels.size > 0) {
+    throw new Error(
+      `Gusto payroll journal CSV has earnings column(s) this parser does not know how to book: ${[...unknownLabels].join(", ")}`,
+    );
+  }
+
+  return { employees, wageSubRowCents };
+}
+
 export function parseGustoPayrollJournal(csvText: string): ParsedGustoReport {
   if (!csvText || !csvText.trim()) {
     throw new Error("Gusto payroll journal CSV is empty");
@@ -210,7 +386,7 @@ export function parseGustoPayrollJournal(csvText: string): ParsedGustoReport {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const first = cell(row, 0);
-    if (first === "Payroll period" && row[1]) {
+    if ((first === "Payroll period" || first === "Pay period") && row[1]) {
       const [start, end] = row[1].split(" - ").map((s) => s.trim());
       payPeriodStart = start ? toIsoDate(start) : null;
       payPeriodEnd = end ? toIsoDate(end) : null;
@@ -226,56 +402,28 @@ export function parseGustoPayrollJournal(csvText: string): ParsedGustoReport {
     throw new Error('Could not find the employee header row ("Last Name") in Gusto payroll journal CSV');
   }
 
-  const employees: ParsedGustoEmployee[] = [];
-  const wageSubRowCents = new Map<string, number>();
-
-  for (let i = headerIdx + 1; i < rows.length; i++) {
-    const row = rows[i];
-    const lastName = cell(row, COL.lastName);
-    if (lastName === "Payroll Totals") break; // grand-total row + trailer that follows
-
-    if (lastName) {
-      employees.push({
-        lastName,
-        firstName: cell(row, COL.firstName),
-        department: cell(row, COL.department),
-        job: cell(row, COL.job) || null,
-        payType: cell(row, COL.payType) || null,
-        grossAmountCents: parseAmountCents(cell(row, COL.amount)),
-        employerTaxCents: parseAmountCents(cell(row, COL.employerTaxes)),
-        paycheckTipsCents: 0,
-        bonusCents: 0,
-        // Cash columns live ONLY on the employee's own row — the blank-Last-Name
-        // sub-rows leave every one of them empty (verified against the real
-        // export), so they are read here and never accumulated below. That also
-        // means tips need no special handling: Gusto computes Check Amount on
-        // the employee's total earnings, tips included.
-        employeeTaxCents: parseAmountCents(cell(row, COL.employeeTaxes)),
-        checkAmountCents: parseAmountCents(cell(row, COL.checkAmount)),
-        reimbursementsCents: parseAmountCents(cell(row, COL.reimbursements)),
-      });
-      continue;
-    }
-
-    // Blank-Last-Name sub-row belonging to the most recently started employee.
-    const current = employees[employees.length - 1];
-    if (!current) continue; // stray sub-row before any employee block — ignore
-
-    const label = cell(row, COL.payType);
-    // Bonus / Commission / Additional Earnings are all compensation Gusto
-    // reports outside the employee row's Regular `Amount`, and all three are
-    // already inside Check Amount / Employee Taxes / Employer Taxes — so they
-    // belong in gross wages, and folding them in changes no expected debit.
-    if (label === "Bonus" || label === "Commission" || label === "Additional Earnings") {
-      const amountCents = parseAmountCents(cell(row, COL.amount));
-      current.grossAmountCents += amountCents;
-      if (label === "Bonus") current.bonusCents += amountCents;
-      wageSubRowCents.set(label, (wageSubRowCents.get(label) ?? 0) + amountCents);
-    } else if (label === "Paycheck Tips") {
-      current.paycheckTipsCents += parseAmountCents(cell(row, COL.amount));
-    }
-    // Cash Tips (never moves company money) and Gross (would double-count) — excluded.
+  const header = rows[headerIdx].map((h) => h.trim());
+  const columnIndex = new Map<string, number>();
+  header.forEach((name, idx) => {
+    if (name && !columnIndex.has(name)) columnIndex.set(name, idx);
+  });
+  const isWide = columnIndex.has(WIDE_GROSS_COLUMN);
+  const isLong = columnIndex.has("Pay Type") && columnIndex.has("Amount");
+  if (!isWide && !isLong) {
+    throw new Error(
+      `Unrecognised Gusto payroll journal layout: expected either "Pay Type" and "Amount" columns or a "${WIDE_GROSS_COLUMN}" column. Columns found: ${header.filter(Boolean).join(", ")}`,
+    );
   }
+  const missing = COMMON_COLUMNS.filter((name) => !columnIndex.has(name));
+  if (missing.length > 0) {
+    throw new Error(`Gusto payroll journal CSV is missing required column(s): ${missing.join(", ")}`);
+  }
+  const col = (name: string) => columnIndex.get(name)!;
+
+  const dataRows = rows.slice(headerIdx + 1);
+  const { employees, wageSubRowCents } = isWide
+    ? parseWideRows(dataRows, header, col)
+    : parseLongRows(dataRows, columnIndex, col);
 
   if (employees.length === 0) {
     throw new Error("No employee rows found in Gusto payroll journal CSV");

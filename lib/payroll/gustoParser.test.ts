@@ -385,3 +385,131 @@ describe("computeExpectedDebits", () => {
     expect(debits.netPayCents + debits.taxCents - debits.reimbursementsCents).toBe(gross + tips + employerTax);
   });
 });
+
+// ── Wide layout ─────────────────────────────────────────────────────────────
+// Gusto's other shape for the same report: one row per employee, each pay type
+// its own column, no sub-rows. Real structure and dollar amounts from the
+// 11/30–12/13/2026 export (the file that was once read positionally and booked
+// its $10.36 of Cash Tips as the whole payroll); names are fictional.
+const WIDE_HEADER = `"Last Name","First Name","Department","Work Address","Employee Type","Payment","Regular (Hours)","Regular (Rate)","Regular (Amount)","Bonus","Cash Tips","Paycheck Tips","Gross Earnings","Employee Taxes","Federal Income Tax (Employee)","Social Security (Employee)","Medicare (Employee)","Additional Medicare (Employee)","NC State Tax (Employee)","Employer Taxes","Social Security (Employer)","Medicare (Employer)","FUTA (Employer)","NC Unemployment Tax (Employer)","Net Pay","Reimbursements","Donations","Check Amount","Employer Cost"`;
+
+const WIDE_CSV = `"Payroll journal"
+
+"TERRIER POINT BREWING LLC"
+
+"Employee Earnings"
+"Regular"
+"Pay period"," 11/30/2026 - 12/13/2026"
+"Pay day"," 12/16/2026"
+${WIDE_HEADER}
+"Ashford","Casey","Production","140 Thomas Mill Rd","Salary/No overtime","Direct Deposit","80.00","29.81","2384.62","","","","2384.62","458.74","202.31","147.85","34.58","0.00","74.00","182.43","147.85","34.58","0.00","0.00","1925.88","0.00","0.00","1925.88","2567.05"
+"Bennett","Riley","Production","140 Thomas Mill Rd","Salary/Eligible for overtime","Direct Deposit","80.00","20.00","1600.00","","","","1600.00","275.55","108.15","99.20","23.20","0.00","45.00","152.80","99.20","23.20","0.00","30.40","1324.45","0.00","0.00","1324.45","1752.80"
+"Carver","Coral","Front of House","140 Thomas Mill Rd","Paid by the hour","Direct Deposit","15.05","7.00","105.35","20.39","2.00","81.58","209.32","16.02","0.00","12.98","3.04","0.00","0.00","21.26","12.98","3.04","1.26","3.98","191.30","0.00","0.00","191.30","228.58"
+"Hastings","Cody","Front of House","140 Thomas Mill Rd","Paid by the hour","Direct Deposit","24.37","7.00","170.59","25.60","2.75","256.55","455.49","34.85","0.00","28.24","6.61","0.00","0.00","43.50","28.24","6.61","0.00","8.65","417.89","0.00","0.00","417.89","496.24"
+"Mercer","Camille","Front of House","140 Thomas Mill Rd","Paid by the hour","Direct Deposit","7.13","7.00","49.91","","","58.82","108.73","8.32","0.00","6.74","1.58","0.00","0.00","11.04","6.74","1.58","0.65","2.07","100.41","0.00","0.00","100.41","119.77"
+"Osei","Aaron","Front of House","140 Thomas Mill Rd","Paid by the hour","Direct Deposit","27.08","7.00","189.56","37.86","4.91","302.76","535.09","42.92","0.00","33.17","7.75","0.00","2.00","51.09","33.17","7.75","0.00","10.17","487.26","0.00","0.00","487.26","581.27"
+"Winters","Aria","Sales & Admin","140 Thomas Mill Rd","Salary/Eligible for overtime","Direct Deposit","40.00","18.00","720.00","","","","720.00","64.08","0.00","44.64","10.44","0.00","9.00","68.76","44.64","10.44","0.00","13.68","655.92","0.00","0.00","655.92","788.76"
+"Winters","Drew","Front of House","140 Thomas Mill Rd","Paid by the hour","Direct Deposit","24.07","7.00","168.49","","0.70","258.02","427.21","32.69","0.00","26.49","6.20","0.00","0.00","43.37","26.49","6.20","2.56","8.12","393.82","0.00","0.00","393.82","469.88"
+"Payroll Totals","","","","","","297.70","18.10","5388.52","83.85","10.36","957.73","6440.46","933.17","310.46","399.31","93.40","0.00","130.00","574.25","399.31","93.40","4.47","77.07","5496.93","0.00","0.00","5496.93","7004.35"
+`;
+
+describe("parseGustoPayrollJournal — wide layout (one column per pay type)", () => {
+  const parsed = parseGustoPayrollJournal(WIDE_CSV);
+  const sum = (pick: (e: (typeof parsed.employees)[number]) => number) =>
+    parsed.employees.reduce((s, e) => s + pick(e), 0);
+
+  it("reads the period, pay day and every employee, stopping at Payroll Totals", () => {
+    expect(parsed.payPeriodStart).toBe("2026-11-30");
+    expect(parsed.payPeriodEnd).toBe("2026-12-13");
+    expect(parsed.payDay).toBe("2026-12-16");
+    expect(parsed.employees).toHaveLength(8);
+  });
+
+  it("ties to the file's own Payroll Totals row", () => {
+    // Regular 5388.52 + Bonus 83.85 — Cash Tips and Paycheck Tips are NOT wages.
+    expect(sum((e) => e.grossAmountCents)).toBe(538852 + 8385);
+    expect(sum((e) => e.bonusCents)).toBe(8385);
+    expect(sum((e) => e.paycheckTipsCents)).toBe(95773);
+    expect(sum((e) => e.employerTaxCents)).toBe(57425);
+    expect(sum((e) => e.employeeTaxCents)).toBe(93317);
+    expect(sum((e) => e.checkAmountCents)).toBe(549693);
+  });
+
+  it("routes one employee's columns the way the long layout routes sub-rows", () => {
+    const coral = parsed.employees.find((e) => e.firstName === "Coral")!;
+    expect(coral.department).toBe("Front of House");
+    expect(coral.grossAmountCents).toBe(10535 + 2039); // Regular + Bonus
+    expect(coral.bonusCents).toBe(2039);
+    expect(coral.paycheckTipsCents).toBe(8158);
+    expect(coral.job).toBeNull();
+    expect(parsed.wageSubRowTotals).toEqual([{ label: "Bonus", amountCents: 8385 }]);
+  });
+
+  it("produces the two bank debits Gusto will actually pull", () => {
+    expect(computeExpectedDebits(parsed)).toEqual({
+      netPayCents: 549693,
+      taxCents: 93317 + 57425,
+      reimbursementsCents: 0,
+    });
+  });
+
+  it("never books Cash Tips as wages — the regression this layout caused", () => {
+    const totals = computeGlBucketTotals(
+      parsed,
+      new Map([
+        ["Production", "acct-prod"],
+        ["Front of House", "acct-foh"],
+        ["Sales & Admin", "acct-admin"],
+      ]),
+      "acct-tax",
+      "acct-tips",
+    );
+    const by = (id: string) => totals.find((t) => t.chartOfAccountsId === id)?.amountCents;
+    expect(by("acct-prod")).toBe(398462);
+    expect(by("acct-foh")).toBe(68390 + 8385);
+    expect(by("acct-admin")).toBe(72000);
+    expect(by("acct-tax")).toBe(57425);
+    expect(by("acct-tips")).toBe(95773);
+  });
+});
+
+describe("parseGustoPayrollJournal — refuses what it cannot read", () => {
+  const wideRow = (cells: string[]) => cells.map((c) => `"${c}"`).join(",");
+
+  it("rejects a header that matches neither layout", () => {
+    const csv = `"Last Name","First Name","Department","Hours","Total"\n"Ashford","Casey","Production","80.00","2384.62"\n`;
+    expect(() => parseGustoPayrollJournal(csv)).toThrow(/Unrecognised Gusto payroll journal layout/);
+  });
+
+  it("rejects a recognised layout missing a column it needs, naming it", () => {
+    const csv = `"Last Name","First Name","Department","Job","Pay Type","Hours","Rate","Amount","Employee Taxes","Employer Taxes","Net Pay"\n"Ashford","Casey","Production","Brewer","Regular","80.00","29.81","2384.62","458.74","182.43","1925.88"\n`;
+    expect(() => parseGustoPayrollJournal(csv)).toThrow(/missing required column\(s\): Reimbursements, Check Amount/);
+  });
+
+  it("rejects a wide earnings column it does not know how to book", () => {
+    const header = `"Last Name","First Name","Department","Regular (Amount)","Overtime (Amount)","Gross Earnings","Employee Taxes","Employer Taxes","Reimbursements","Check Amount"`;
+    const row = wideRow(["Ashford", "Casey", "Production", "1000.00", "150.00", "1150.00", "100.00", "90.00", "0.00", "1050.00"]);
+    expect(() => parseGustoPayrollJournal(`${header}\n${row}\n`)).toThrow(/does not know how to book: Overtime/);
+  });
+
+  it("ignores an unknown wide earnings column that carries no money", () => {
+    const header = `"Last Name","First Name","Department","Regular (Amount)","Overtime (Amount)","Gross Earnings","Employee Taxes","Employer Taxes","Reimbursements","Check Amount"`;
+    const row = wideRow(["Ashford", "Casey", "Production", "1000.00", "", "1000.00", "100.00", "90.00", "0.00", "900.00"]);
+    expect(parseGustoPayrollJournal(`${header}\n${row}\n`).employees[0].grossAmountCents).toBe(100000);
+  });
+
+  it("rejects a wide row whose earnings do not add back to its Gross Earnings", () => {
+    const header = `"Last Name","First Name","Department","Regular (Amount)","Bonus","Gross Earnings","Employee Taxes","Employer Taxes","Reimbursements","Check Amount"`;
+    const row = wideRow(["Ashford", "Casey", "Production", "1000.00", "50.00", "1200.00", "100.00", "90.00", "0.00", "1100.00"]);
+    expect(() => parseGustoPayrollJournal(`${header}\n${row}\n`)).toThrow(/does not add up for Casey Ashford/);
+  });
+
+  it("reads the long layout by name even when its columns are reordered", () => {
+    const csv = `"Last Name","Check Amount","First Name","Department","Pay Type","Amount","Employer Taxes","Employee Taxes","Reimbursements"\n"Ashford","1925.88","Casey","Production","Regular","2384.62","182.43","458.74","0.00"\n"","","","","Bonus","100.00","","",""\n`;
+    const [e] = parseGustoPayrollJournal(csv).employees;
+    expect(e.grossAmountCents).toBe(248462);
+    expect(e.checkAmountCents).toBe(192588);
+    expect(e.employeeTaxCents).toBe(45874);
+    expect(e.job).toBeNull();
+  });
+});
