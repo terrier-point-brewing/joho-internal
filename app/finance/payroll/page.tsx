@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import FinanceNav from "../FinanceNav";
 import PeriodsTable from "./PeriodsTable";
+import PayrollTrends from "./PayrollTrends";
+import ButtonGroup from "@/app/components/ButtonGroup";
 import PageHeader from "@/app/components/PageHeader";
 import StickyHeader from "@/app/components/StickyHeader";
 import Banner from "@/app/components/ui/Banner";
@@ -27,6 +29,12 @@ const CONTROLS: ControlsConfig<PayPeriodSummary> = {
   },
 };
 
+type View = "periods" | "trends";
+const VIEW_TABS: { key: View; label: string }[] = [
+  { key: "periods", label: "Periods" },
+  { key: "trends", label: "Trends" },
+];
+
 const STATUS_OPTIONS = [
   { value: "open", label: "Open" },
   { value: "locked", label: "Locked" },
@@ -34,6 +42,7 @@ const STATUS_OPTIONS = [
 
 export default function FinancePayrollPage() {
   const qc = useQueryClient();
+  const [view, setView] = useState<View>("periods");
   const [showForm, setShowForm] = useState(false);
   const [newStart, setNewStart] = useState("");
   const [newEnd, setNewEnd] = useState("");
@@ -71,6 +80,14 @@ export default function FinancePayrollPage() {
       </StickyHeader>
 
       <div className="mt-4 pb-4 sm:pb-8">
+      <ButtonGroup tabs={VIEW_TABS} activeKey={view} onSelect={setView} label="View" />
+
+      {view === "trends" ? (
+        <div className="mt-4">
+          {isLoading ? <p className="text-muted text-sm">Loading…</p> : <PayrollTrends periods={periods ?? []} />}
+        </div>
+      ) : (
+      <>
       {showForm && (
         <div className="mt-4 mb-6 p-4 bg-surface border border-line-strong rounded-lg flex flex-wrap items-end gap-3">
           <label className="block">
@@ -118,6 +135,8 @@ export default function FinancePayrollPage() {
         <p className="text-muted text-sm">Loading…</p>
       ) : (
         <PeriodsTable rows={controls.rows} sort={controls.sort} onSort={controls.toggleSort} />
+      )}
+      </>
       )}
       </div>
     </main>
