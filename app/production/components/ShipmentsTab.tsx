@@ -168,6 +168,11 @@ const STATUS_OPTIONS = [
   { value: "paid", label: "Paid" },
 ];
 
+const RECONCILE_OPTIONS = [
+  { value: "unreconciled", label: "Unreconciled" },
+  { value: "no_stock", label: "No stock" },
+];
+
 const SHIPMENT_CONTROLS: ControlsConfig<InvoiceGroup> = {
   // A card survives when ANY of its product lines is that beer, and then narrows
   // to just those lines — a search for one recipe must not report the volume of
@@ -181,6 +186,8 @@ const SHIPMENT_CONTROLS: ControlsConfig<InvoiceGroup> = {
     { param: "channel", matches: (g, sel) => g.products.some((p) => sel.includes(p.channel)) },
     { param: "status", accessor: (g) => g.status },
     { param: "customer", accessor: (g) => g.recipient_id ?? "" },
+    // Card-level test only; the tab then narrows the card to the flagged lines.
+    { param: "reconcile", matches: (g, sel) => g.products.some((p) => !!p.reconcileState && sel.includes(p.reconcileState)) },
   ],
 };
 
@@ -395,15 +402,26 @@ export default function ShipmentsTab({ onNavigateToInvoice }: ShipmentsTabProps)
   // Date range stays a local, non-URL-synced control (design non-goal: date-range
   // selectors are exempt from the shared filter primitives) — applied after the
   // hook's categorical filtering.
-  const filtered = useMemo(() => hookFiltered.filter((g) => {
-    if (!dateFrom && !dateTo) return true;
-    return g.products.some((p) => p.allocations.some((a) => {
-      const day = a.created_at.slice(0, 10);
-      if (dateFrom && day < dateFrom) return false;
-      if (dateTo && day > dateTo) return false;
-      return true;
-    }));
-  }), [hookFiltered, dateFrom, dateTo]);
+  const reconcileSel = filters.reconcile;
+  const filtered = useMemo(() => {
+    // A taproom day-card holds many lines; show only the flagged ones so the
+    // list and its totals answer the filter, not the whole day.
+    const narrowed = reconcileSel?.length
+      ? hookFiltered.map((g) => ({
+          ...g,
+          products: g.products.filter((p) => !!p.reconcileState && reconcileSel.includes(p.reconcileState)),
+        }))
+      : hookFiltered;
+    return narrowed.filter((g) => {
+      if (!dateFrom && !dateTo) return true;
+      return g.products.some((p) => p.allocations.some((a) => {
+        const day = a.created_at.slice(0, 10);
+        if (dateFrom && day < dateFrom) return false;
+        if (dateTo && day > dateTo) return false;
+        return true;
+      }));
+    });
+  }, [hookFiltered, reconcileSel, dateFrom, dateTo]);
 
   const summaryStats = useMemo(() => {
     let totalBbl = 0;
@@ -564,6 +582,12 @@ export default function ShipmentsTab({ onNavigateToInvoice }: ShipmentsTabProps)
           options={invoiceablePartners.map((p) => ({ value: p.id, label: p.name }))}
           value={filters.customer ?? []}
           onChange={(v) => setFilter("customer", v)}
+        />
+        <FilterSelect
+          label="Reconciliation"
+          options={RECONCILE_OPTIONS}
+          value={filters.reconcile ?? []}
+          onChange={(v) => setFilter("reconcile", v)}
         />
         {/* date range stays a local control (design non-goal: date-range selectors unchanged) */}
         <label className="inline-flex items-center gap-1.5 text-xs text-muted">
