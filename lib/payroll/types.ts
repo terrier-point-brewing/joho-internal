@@ -102,6 +102,16 @@ export interface PayPeriodSummary extends PayPeriod {
   /** matchedSumCents − gustoTotalCents; null if no report or no matches. */
   reconciliationCents: number | null;
   splitStatus: "split" | "awaiting" | "none";
+  /** Σ snapshot hours across the period's entries; null if not locked. */
+  appHours: number | null;
+  /** Paycheck + cash tips from the snapshot — the tips those hours earned; null if not locked. */
+  appTipsCents: number | null;
+  /** Staff with hours in the snapshot; null if not locked. */
+  appStaffCount: number | null;
+  /** Taproom net sales over the period's days (POS net − refunds + manual
+   *  taproom entries); null when sales couldn't be loaded. For an open period
+   *  this is sales so far, not the period's total. */
+  taproomSalesCents: number | null;
 }
 
 export interface PayrollEntry {

@@ -15,6 +15,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PayPeriod, PayPeriodSummary } from "./types";
 import { computeOffAccountBonusCents, staffNameKey } from "./offAccountBonus";
+import { loadTaproomSalesByPeriod } from "./periodSales";
 
 /** Default drift/reconciliation tolerance: $1. Gusto debit timing and per-entry
  *  cent rounding make sub-dollar variance meaningless. */
@@ -109,6 +110,7 @@ export async function getPeriodSummaries(sb: SupabaseClient): Promise<PayPeriodS
     { data: matchRows },
     { data: employeeRows },
     { data: mappingRows },
+    salesByPeriod,
   ] = await Promise.all([
     sb.from("payroll_config").select("effective_from, base_rate_cents"),
     sb.from("payroll_entries").select("pay_period_id, employee_id, hours_worked, paycheck_tips_cents, cash_tips_cents, bonus_cents"),
@@ -117,6 +119,7 @@ export async function getPeriodSummaries(sb: SupabaseClient): Promise<PayPeriodS
     sb.from("payroll_period_expense_matches").select("pay_period_id, expense_id"),
     sb.from("employees").select("id, first_name, last_name"),
     sb.from("payroll_department_gl_mappings").select("department_name, chart_of_accounts_id"),
+    loadTaproomSalesByPeriod(sb, periods),
   ]);
 
   const configs = (configRows ?? []) as { effective_from: string; base_rate_cents: number }[];
@@ -287,6 +290,12 @@ export async function getPeriodSummaries(sb: SupabaseClient): Promise<PayPeriodS
       matchedSumCents,
       reconciliationCents,
       splitStatus: deriveSplitStatus(matchedIds, expenseIdsWithSplits),
+      appHours: basis ? entries.reduce((s, e) => s + Number(e.hours_worked ?? 0), 0) : null,
+      appTipsCents: basis
+        ? entries.reduce((s, e) => s + (e.paycheck_tips_cents ?? 0) + (e.cash_tips_cents ?? 0), 0)
+        : null,
+      appStaffCount: basis ? entries.filter((e) => Number(e.hours_worked ?? 0) > 0).length : null,
+      taproomSalesCents: salesByPeriod.get(p.id) ?? null,
     };
   });
 }
