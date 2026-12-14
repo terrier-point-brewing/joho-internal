@@ -14,6 +14,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { countUnreviewedDuplicates } from "@/lib/finance/duplicateReview";
+import { countUnassignedLines } from "@/lib/finance/unassignedLines";
 import {
   describeCloseBlockers,
   readPeriodClose,
@@ -28,8 +29,13 @@ import { snapshotPeriod } from "./snapshot";
 // tests (duplicateCandidates.test.ts). Here only its COUNT matters, so it is
 // stubbed to "nothing waiting" and raised by the one test about the refusal.
 vi.mock("@/lib/finance/duplicateReview", () => ({ countUnreviewedDuplicates: vi.fn(async () => 0) }));
+vi.mock("@/lib/finance/unassignedLines", async (original) => ({
+  ...(await original<typeof import("@/lib/finance/unassignedLines")>()),
+  countUnassignedLines: vi.fn(async () => ({ expenses: 0, bankLines: 0 })),
+}));
 beforeEach(() => {
   vi.mocked(countUnreviewedDuplicates).mockResolvedValue(0);
+  vi.mocked(countUnassignedLines).mockResolvedValue({ expenses: 0, bankLines: 0 });
 });
 
 type Row = Record<string, unknown>;
@@ -243,6 +249,17 @@ describe("describeCloseBlockers", () => {
     const [many] = describeCloseBlockers({ ...base, unreviewedDuplicates: 4 });
     expect(many).toContain("4 possible duplicates dated in or before June 2026 have not been reviewed");
   });
+
+  it("refuses over lines with no account, naming each feed and where to answer them", () => {
+    const [one] = describeCloseBlockers({ ...base, unassignedLines: { expenses: 1, bankLines: 0 } });
+    expect(one).toContain("1 expense dated in or before June 2026 has no account");
+    expect(one).toContain("Transactions → Expenses or Bank Ledger");
+
+    const [both] = describeCloseBlockers({ ...base, unassignedLines: { expenses: 2, bankLines: 1 } });
+    expect(both).toContain("2 expenses and 1 bank line dated in or before June 2026 have no account");
+
+    expect(describeCloseBlockers({ ...base, unassignedLines: { expenses: 0, bankLines: 0 } })).toEqual([]);
+  });
 });
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -438,6 +455,20 @@ describe("closePeriod", () => {
     expect(result.ok).toBe(false);
     expect(result.blockers[0]).toContain("2 possible duplicates");
     expect(countUnreviewedDuplicates).toHaveBeenCalledWith(expect.anything(), "2026-06-30");
+    expect(db.closes).toEqual([]);
+  });
+
+  it("refuses while a line has no account, and writes nothing", async () => {
+    // November 2026: a paid rent bill with no account left the month $6,690 out
+    // and nothing stopped the close.
+    vi.mocked(countUnassignedLines).mockResolvedValue({ expenses: 1, bankLines: 1 });
+    const db = emptyDb();
+
+    const result = await closePeriod(makeFakeSupabase(db), { periodEnd: "2026-06-30", ...closer });
+
+    expect(result.ok).toBe(false);
+    expect(result.blockers[0]).toContain("1 expense and 1 bank line");
+    expect(countUnassignedLines).toHaveBeenCalledWith(expect.anything(), "2026-06-30");
     expect(db.closes).toEqual([]);
   });
 

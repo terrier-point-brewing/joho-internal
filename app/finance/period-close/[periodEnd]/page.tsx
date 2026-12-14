@@ -50,7 +50,7 @@ export default function PeriodCloseDetailPage() {
   if (!valid) return null;
 
   const closed = data?.close?.closed ?? false;
-  // The same list step 5 prints, so the count up here and the reasons down
+  // The same list step 6 prints, so the count up here and the reasons down
   // there are one answer.
   const left = data ? closeBlockersFor(data).length : 0;
   const label = formatPeriodLabel(periodEnd);
@@ -68,7 +68,7 @@ export default function PeriodCloseDetailPage() {
             ? "Closed."
             : left > 0
               ? `${left} thing${left === 1 ? "" : "s"} to clear before this month can close. Work down the steps.`
-              : "Nothing is blocking the close. Read step 4, then close the month."}
+              : "Nothing is blocking the close. Read step 5, then close the month."}
           {data?.dueDate && !closed ? ` Due ${fmtDate(data.dueDate)}.` : ""}
         </p>
       </div>

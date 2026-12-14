@@ -196,6 +196,13 @@ export function classifyBankLine(line: RampBankLine, ownAccounts: Set<string>, b
   });
 
   if (desc === "Interest") return make("other_income", "inflow", line.source_account_name ?? "Interest");
+  // What Ramp's investment account earns. It arrives with no source account and
+  // the investment account as its destination, so the fallback at the bottom
+  // read it as money LEAVING: November 2026's $277.56 dividend was stored as
+  // -$277.56, unclassified, while GL 1030 (which includes that account) had
+  // risen by it. Named "Dividend" rather than after the account so a
+  // counterparty rule for it cannot also catch a transfer into the account.
+  if (desc === "CASH_DIVIDEND") return make("other_income", "inflow", "Dividend");
   // A Ramp "Deposit" is the receiving half of a Chase -> Ramp wallet funding, and
   // the Chase side of the same movement is an internal transfer. Calling one end
   // a deposit and the other a transfer described one movement two ways and put an

@@ -69,6 +69,8 @@ export interface CloseTasksResponse {
   readyToClose: boolean;
   /** Possible duplicates dated in this month or earlier still waiting for an answer. Always 0 once closed. */
   unreviewedDuplicates: number;
+  /** Expenses and bank lines dated in this month or earlier with no account. Always zero once closed. */
+  unassignedLines: { expenses: number; bankLines: number };
   coverage: PeriodCoverage;
   /** The most recent recalculation of this month, whoever ran it. Null when none is on record. */
   recalculation: LastRecalculation | null;
@@ -126,7 +128,7 @@ export function recalculationCheck(last: LastRecalculation | null | undefined): 
  *
  * An `unknown` recalculation does not block: the close reruns it regardless.
  */
-export function closeBlockersLeft(input: { openTasks: number; duplicates: number; recalculation: RecalculationCheck["state"] }): string[] {
+export function closeBlockersLeft(input: { openTasks: number; duplicates: number; unassigned: number; recalculation: RecalculationCheck["state"] }): string[] {
   const left: string[] = [];
   if (input.openTasks > 0) {
     left.push(`Step 1: ${input.openTasks} account${input.openTasks === 1 ? "" : "s"} still need${input.openTasks === 1 ? "s" : ""} a balance.`);
@@ -134,10 +136,18 @@ export function closeBlockersLeft(input: { openTasks: number; duplicates: number
   if (input.duplicates > 0) {
     left.push(`Step 2: ${input.duplicates} possible duplicate${input.duplicates === 1 ? "" : "s"} to review.`);
   }
+  if (input.unassigned > 0) {
+    left.push(`Step 3: ${input.unassigned} line${input.unassigned === 1 ? "" : "s"} with no account.`);
+  }
   if (input.recalculation === "failing") {
-    left.push("Step 3: the last recalculation failed. Press Check again.");
+    left.push("Step 4: the last recalculation failed. Press Check again.");
   }
   return left;
+}
+
+/** How many lines with no account a period's response reports. */
+export function unassignedCount(data: Pick<CloseTasksResponse, "unassignedLines"> | undefined): number {
+  return (data?.unassignedLines?.expenses ?? 0) + (data?.unassignedLines?.bankLines ?? 0);
 }
 
 /** The same list, straight from a period's response. Empty for a closed month. */
@@ -146,6 +156,7 @@ export function closeBlockersFor(data: CloseTasksResponse): string[] {
   return closeBlockersLeft({
     openTasks: data.tasks.filter((t) => t.status === "open").length,
     duplicates: data.unreviewedDuplicates,
+    unassigned: unassignedCount(data),
     recalculation: recalculationCheck(data.recalculation).state,
   });
 }

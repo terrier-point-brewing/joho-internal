@@ -27,7 +27,7 @@ import { fetchJson } from "@/app/production/hooks/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { formatBalanceCents } from "@/lib/format";
 import { formatAmountInput, parseAmountInputCents } from "@/lib/finance/manualEntryAmount";
-import { formatPeriodLabel, type CloseTaskDetail, type CloseTasksResponse } from "../closeTasks";
+import { formatPeriodLabel, unassignedCount, type CloseTaskDetail, type CloseTasksResponse } from "../closeTasks";
 import ClosePeriodFooter from "./ClosePeriodFooter";
 import CloseStep from "./CloseStep";
 import Badge from "@/app/components/ui/Badge";
@@ -263,6 +263,9 @@ export default function PeriodClosePanel({
   const skipped = tasks.filter((t) => t.status === "skipped");
   const completed = tasks.filter((t) => t.status === "completed");
   const duplicates = data?.unreviewedDuplicates ?? 0;
+  const unassigned = unassignedCount(data);
+  const unassignedExpenses = data?.unassignedLines?.expenses ?? 0;
+  const unassignedBankLines = data?.unassignedLines?.bankLines ?? 0;
 
   return (
     <>
@@ -382,7 +385,43 @@ export default function PeriodClosePanel({
           )}
         </CloseStep>
 
-        {/* Steps 3 to 5: the recalculation, the figure being signed, and the act
+        {/* A line with no account is money that moved with no other side: the
+            bank balance changed and no statement says why, so the month is out
+            of balance by exactly that amount. November 2026's whole −$6,720 was
+            one rent bill in this state. The close refuses over it
+            (periodClose.ts); this is where it is said first. */}
+        <CloseStep
+          n={3}
+          title="Give every line an account"
+          status={unassigned > 0 ? "todo" : "done"}
+          statusLabel={unassigned > 0 ? `${unassigned} to do` : undefined}
+          how={
+            <>
+              A bill nobody picked a category for in Ramp, or a paper check the bank feed cannot name, arrives with no
+              account. The money has left the bank but no statement shows it, which throws the month out of balance by
+              that amount. Open each one and choose its account, or accept it as needing none.
+            </>
+          }
+        >
+          {unassigned > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {unassignedExpenses > 0 && (
+                <Link href="/finance/transactions/expenses?mapping=unmapped" className="btn-secondary self-start">
+                  {unassignedExpenses} expense{unassignedExpenses === 1 ? "" : "s"} with no account
+                </Link>
+              )}
+              {unassignedBankLines > 0 && (
+                <Link href="/finance/transactions/bank-ledger?noaccount=1" className="btn-secondary self-start">
+                  {unassignedBankLines} bank line{unassignedBankLines === 1 ? "" : "s"} with no account
+                </Link>
+              )}
+            </div>
+          ) : (
+            <p className="text-2xs text-muted">Every line dated in or before {formatPeriodLabel(periodEnd)} has an account.</p>
+          )}
+        </CloseStep>
+
+        {/* Steps 4 to 6: the recalculation, the figure being signed, and the act
             itself. Deliberately last: a close button above the outstanding work
             would invite pressing it without reading. */}
         <ClosePeriodFooter
@@ -390,6 +429,7 @@ export default function PeriodClosePanel({
           data={data}
           openCount={open.length}
           duplicates={duplicates}
+          unassigned={unassigned}
           canManage={canManage}
           fmtMoment={fmtMoment}
           onDone={refresh}

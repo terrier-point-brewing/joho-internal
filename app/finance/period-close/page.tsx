@@ -16,6 +16,7 @@ import {
   formatPeriodLabel,
   recalculationCheck,
   recentMonthEnds,
+  unassignedCount,
   type CloseTasksResponse,
 } from "../closeTasks";
 import Banner from "@/app/components/ui/Banner";
@@ -59,15 +60,25 @@ function OutstandingCell({ data }: { data: CloseTasksResponse }) {
     </Link>
   );
 
+  // Lines with no account block the close too, and each is a balancing
+  // difference of its own amount.
+  const unassigned = unassignedCount(data);
+  const unassignedLine = unassigned > 0 && (
+    <span className="block text-body">
+      {unassigned} line{unassigned === 1 ? "" : "s"} with no account
+    </span>
+  );
+
   // The third thing a close refuses on. It was missing from this list, so the
   // index could say "All answered" for a month whose Close button was disabled.
   const failing = !(data.close?.closed ?? false) && recalculationCheck(data.recalculation).state === "failing";
   const recalculationLine = failing && <span className="block text-danger">Recalculation failed</span>;
 
   if (data.tasks.length === 0) {
-    return duplicatesLine || recalculationLine ? (
+    return duplicatesLine || unassignedLine || recalculationLine ? (
       <>
         {duplicatesLine}
+        {unassignedLine}
         {recalculationLine}
       </>
     ) : (
@@ -85,6 +96,7 @@ function OutstandingCell({ data }: { data: CloseTasksResponse }) {
         </span>
       )}
       {duplicatesLine}
+      {unassignedLine}
       {recalculationLine}
     </>
   );

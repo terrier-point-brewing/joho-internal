@@ -24,6 +24,11 @@ describe("classifyBankLine", () => {
     expect(c).toMatchObject({ flow_type: "other_income", is_expense: false, affects_pl: true, direction: "inflow" });
   });
 
+  it("an investment-account dividend is income coming in, not an unclassified outflow", () => {
+    const c = classifyBankLine(line({ description: "CASH_DIVIDEND", source_account_name: null, destination_account_name: "Investment Account" }), OWN);
+    expect(c).toMatchObject({ flow_type: "other_income", is_expense: false, affects_pl: true, direction: "inflow", counterparty_key: "dividend" });
+  });
+
   it("Vendor Payment is a bill settlement, excluded from P&L (no double-count with bills)", () => {
     const c = classifyBankLine(line({ description: "Vendor Payment", destination_account_name: null }), OWN);
     expect(c).toMatchObject({ flow_type: "bill_settlement", is_expense: false, affects_pl: false, direction: "outflow" });

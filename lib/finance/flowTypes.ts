@@ -289,3 +289,23 @@ export function treatmentsInGroup(group: TreatmentGroup): TreatmentOption[] {
 export function treatmentNeedsAccount(value: string | null | undefined): boolean {
   return getTreatment(value)?.needsAccount === true;
 }
+
+/**
+ * Whether a bank line is one somebody still has to give an account.
+ *
+ * Still "unclassified", or classified as a flow that takes an account and
+ * carrying neither an account nor split lines. One definition, because two
+ * readers ask it: the month-end close counts these and refuses over them
+ * (unassignedLines.ts), and the Bank Ledger lists them when the close page
+ * links there. A list that disagrees with the count it was opened from is worse
+ * than either being wrong.
+ *
+ * Wider than the ledger's own "Unmapped" filter on purpose. That one answers
+ * "which P&L lines post nowhere?" for the statement's unmapped flag; this one
+ * also covers a line nobody has classified at all, which is on no statement.
+ */
+export function bankLineNeedsAnAccount(row: { flow_type: string | null; has_account: boolean; has_splits: boolean }): boolean {
+  if (row.flow_type === "unclassified" || row.flow_type === null) return true;
+  if (!flowNeedsAccount(row.flow_type)) return false;
+  return !row.has_account && !row.has_splits;
+}

@@ -66,6 +66,7 @@ import { ensureTasksForPeriod, listTasksForPeriod, reconcileCloseTasks } from ".
 import { formatPeriodLabel } from "./periods";
 import { monthEnd } from "@/lib/finance/manualEntries";
 import { countUnreviewedDuplicates } from "@/lib/finance/duplicateReview";
+import { countUnassignedLines, totalUnassigned, type UnassignedLines } from "@/lib/finance/unassignedLines";
 import { readPeriodClose as readState, toState, type CloseEventRow, type PeriodCloseAction, type PeriodCloseState } from "./periodCloseState";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
@@ -92,6 +93,8 @@ export function describeCloseBlockers(input: {
   snapshotErrors: string[];
   /** Possible duplicates dated in this month or earlier that nobody has answered. */
   unreviewedDuplicates?: number;
+  /** Expenses and bank lines dated in this month or earlier that have no account. */
+  unassignedLines?: UnassignedLines;
 }): string[] {
   const label = formatPeriodLabel(input.periodEnd);
   const blockers: string[] = [];
@@ -122,6 +125,20 @@ export function describeCloseBlockers(input: {
       `${duplicates} possible duplicate${duplicates === 1 ? "" : "s"} dated in or before ${label} ` +
         `${duplicates === 1 ? "has" : "have"} not been reviewed. Answer ${duplicates === 1 ? "it" : "each one"} ` +
         `under Transactions → Duplicates — "not a duplicate" is an answer.`,
+    );
+  }
+
+  const unassigned = totalUnassigned(input.unassignedLines);
+  if (unassigned > 0) {
+    const { expenses = 0, bankLines = 0 } = input.unassignedLines ?? {};
+    const parts = [
+      expenses > 0 ? `${expenses} expense${expenses === 1 ? "" : "s"}` : null,
+      bankLines > 0 ? `${bankLines} bank line${bankLines === 1 ? "" : "s"}` : null,
+    ].filter(Boolean);
+    blockers.push(
+      `${parts.join(" and ")} dated in or before ${label} ${unassigned === 1 ? "has" : "have"} no account, ` +
+        `so the money moved and no statement shows where. Give ${unassigned === 1 ? "it" : "each one"} an account ` +
+        `under Transactions → Expenses or Bank Ledger, or accept it there as needing none.`,
     );
   }
 
@@ -194,6 +211,7 @@ export async function closePeriod(
   const tasks = await listTasksForPeriod(supabase, periodEnd);
   const outstanding = tasks.filter((t) => t.status === "open");
   const unreviewedDuplicates = await countUnreviewedDuplicates(supabase, periodEnd);
+  const unassignedLines = await countUnassignedLines(supabase, periodEnd);
 
   const blockers = describeCloseBlockers({
     periodEnd,
@@ -202,6 +220,7 @@ export async function closePeriod(
     outstandingAccounts: await labelAccounts(supabase, outstanding.map((t) => t.coaId)),
     snapshotErrors: snapshot.errors,
     unreviewedDuplicates,
+    unassignedLines,
   });
   if (blockers.length > 0) {
     return { ok: false, blockers, snapshot, state: existing };

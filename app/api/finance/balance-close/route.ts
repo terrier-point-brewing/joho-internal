@@ -39,6 +39,7 @@ import {
 import { reopenPeriod, readPeriodClose, readPeriodCoverage } from "@/lib/finance/balances/periodClose";
 import { readLastRecalculation } from "@/lib/finance/balances/recalculationLog";
 import { countUnreviewedDuplicates } from "@/lib/finance/duplicateReview";
+import { countUnassignedLines, totalUnassigned, NO_UNASSIGNED_LINES } from "@/lib/finance/unassignedLines";
 import { addDaysStr } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
@@ -173,6 +174,8 @@ export async function GET(req: NextRequest) {
     // would be a count nobody can act on from here, repeated on every earlier
     // row of the periods index.
     const unreviewedDuplicates = close?.closed ? 0 : await countUnreviewedDuplicates(supabase, periodEnd);
+    // Likewise: lines with no account, which the close refuses over too.
+    const unassignedLines = close?.closed ? NO_UNASSIGNED_LINES : await countUnassignedLines(supabase, periodEnd);
 
     return NextResponse.json({
       periodEnd,
@@ -183,11 +186,14 @@ export async function GET(req: NextRequest) {
       // the second and called it "closed", which is the conflation the whole
       // close workflow exists to undo.
       close,
-      readyToClose: !(close?.closed ?? false) && everyTaskAnswered(tasks) && unreviewedDuplicates === 0,
+      readyToClose: !(close?.closed ?? false) && everyTaskAnswered(tasks) && unreviewedDuplicates === 0 && totalUnassigned(unassignedLines) === 0,
       // Possible duplicates dated in this month or earlier that nobody has
       // answered. The close refuses while there are any (periodClose.ts), so
       // the screen says so before the button is pressed.
       unreviewedDuplicates,
+      // Expenses and bank lines dated in this month or earlier with no account.
+      // Each one is a balancing difference of its own amount (unassignedLines.ts).
+      unassignedLines,
       // What closing would be asserting: how many configured accounts actually
       // produced a figure this month, and which ones did not.
       coverage,

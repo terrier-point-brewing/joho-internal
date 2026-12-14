@@ -30,6 +30,7 @@ const period = (o: Partial<CloseTasksResponse> = {}): CloseTasksResponse => ({
   close: null,
   readyToClose: false,
   unreviewedDuplicates: 0,
+  unassignedLines: { expenses: 0, bankLines: 0 },
   coverage: { configured: 39, withBalance: 26, missing: [], neverUsed: 13, balancingDifferenceCents: -949714 },
   recalculation: null,
   previousClose: null,
@@ -57,25 +58,33 @@ describe("recalculationCheck", () => {
 
 describe("closeBlockersLeft", () => {
   it("is empty when nothing is left", () => {
-    expect(closeBlockersLeft({ openTasks: 0, duplicates: 0, recalculation: "clean" })).toEqual([]);
+    expect(closeBlockersLeft({ openTasks: 0, duplicates: 0, unassigned: 0, recalculation: "clean" })).toEqual([]);
   });
 
   it("does not block on an unknown recalculation", () => {
-    expect(closeBlockersLeft({ openTasks: 0, duplicates: 0, recalculation: "unknown" })).toEqual([]);
+    expect(closeBlockersLeft({ openTasks: 0, duplicates: 0, unassigned: 0, recalculation: "unknown" })).toEqual([]);
   });
 
   it("names each step that is left", () => {
-    expect(closeBlockersLeft({ openTasks: 1, duplicates: 2, recalculation: "failing" })).toEqual([
+    expect(closeBlockersLeft({ openTasks: 1, duplicates: 2, unassigned: 3, recalculation: "failing" })).toEqual([
       "Step 1: 1 account still needs a balance.",
       "Step 2: 2 possible duplicates to review.",
-      "Step 3: the last recalculation failed. Press Check again.",
+      "Step 3: 3 lines with no account.",
+      "Step 4: the last recalculation failed. Press Check again.",
     ]);
   });
 
   it("blocks on duplicates alone", () => {
     // The button used to stay enabled here and refuse after the click.
-    expect(closeBlockersLeft({ openTasks: 0, duplicates: 1, recalculation: "clean" })).toEqual([
+    expect(closeBlockersLeft({ openTasks: 0, duplicates: 1, unassigned: 0, recalculation: "clean" })).toEqual([
       "Step 2: 1 possible duplicate to review.",
+    ]);
+  });
+
+  it("blocks on a line with no account alone", () => {
+    // November 2026: every other step was clear and the month was $6,690 out.
+    expect(closeBlockersLeft({ openTasks: 0, duplicates: 0, unassigned: 1, recalculation: "clean" })).toEqual([
+      "Step 3: 1 line with no account.",
     ]);
   });
 });
@@ -87,6 +96,12 @@ describe("closeBlockersFor", () => {
       close: { periodEnd: "2026-10-31", closed: true, action: "closed", at: "2026-11-23T00:00:00Z", actorId: null, actorEmail: null, reason: null },
     });
     expect(closeBlockersFor(closed)).toEqual([]);
+  });
+
+  it("counts lines with no account from either feed", () => {
+    expect(closeBlockersFor(period({ unassignedLines: { expenses: 1, bankLines: 2 } }))).toEqual([
+      "Step 3: 3 lines with no account.",
+    ]);
   });
 
   it("counts a failing recalculation, so the index and the page agree", () => {

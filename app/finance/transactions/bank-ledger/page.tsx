@@ -31,6 +31,7 @@ import {
   flowTypesInGroup,
   getFlowType,
   flowNeedsAccount,
+  bankLineNeedsAnAccount,
   type FlowType,
 } from "@/lib/finance/flowTypes";
 import { flowAllowsSplit } from "@/lib/finance/bankLedgerSplits";
@@ -82,6 +83,14 @@ const BANK_CONTROLS: ControlsConfig<BankRow> = {
     // null, so filtering by an account the allocation funds would hide the very
     // line that funds it.
     { param: "gl", matches: (r, sel) => matchesGlFilter(glAccountsOf(r), sel) },
+    // No control of its own: the month-end close links here with ?noaccount=1 to
+    // list exactly the lines it counted (flowTypes.ts's bankLineNeedsAnAccount).
+    {
+      param: "noaccount",
+      matches: (r) =>
+        !r.unmapped_accepted &&
+        bankLineNeedsAnAccount({ flow_type: r.flow_type, has_account: !!r.chart_of_accounts_id, has_splits: r.gl_splits.length > 0 }),
+    },
     { param: "mapping", matches: (r, sel) => matchesMappingFilter(sel[0] as MappingFilterValue, needsAccount(r) ? 0 : 1, 1, r.unmapped_accepted) },
   ],
   sort: {

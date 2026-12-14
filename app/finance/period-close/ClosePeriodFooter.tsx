@@ -56,6 +56,7 @@ export default function ClosePeriodFooter({
   data,
   openCount,
   duplicates,
+  unassigned,
   canManage,
   fmtMoment,
   onDone,
@@ -65,6 +66,8 @@ export default function ClosePeriodFooter({
   openCount: number;
   /** Unreviewed possible duplicates the close would refuse over. */
   duplicates: number;
+  /** Lines with no account the close would refuse over. */
+  unassigned: number;
   canManage: boolean;
   fmtMoment: (iso: string) => string;
   onDone: () => Promise<unknown>;
@@ -142,7 +145,7 @@ export default function ClosePeriodFooter({
   const { cents: balancing, basis: balancingBasis } = balancingDifferenceFor(data);
 
   const check = recalculationCheck(isClosed ? null : data.recalculation);
-  const left = isClosed ? [] : closeBlockersLeft({ openTasks: openCount, duplicates, recalculation: check.state });
+  const left = isClosed ? [] : closeBlockersLeft({ openTasks: openCount, duplicates, unassigned, recalculation: check.state });
   // "Last night's run" for the job, "Checked" for a person: who ran it changes
   // how much weight a reader gives it.
   const checkedWhen = check.at ? `${check.trigger === "manual" ? "Checked" : "Nightly run,"} ${fmtMoment(check.at)}` : "";
@@ -153,7 +156,7 @@ export default function ClosePeriodFooter({
   return (
     <>
       <CloseStep
-        n={3}
+        n={4}
         title="Check the recalculation"
         status={isClosed || check.state === "clean" ? "done" : check.state === "failing" ? "attention" : "review"}
         statusLabel={!isClosed && check.state === "unknown" ? "Not checked" : undefined}
@@ -205,7 +208,7 @@ export default function ClosePeriodFooter({
           available, because "is this month actually finished?" is not only a
           question for the person allowed to press it. */}
       <CloseStep
-        n={4}
+        n={5}
         title="Look at the balancing difference"
         status={balancing === 0 ? "done" : "review"}
         statusLabel={balancing === 0 ? "Balanced" : undefined}
@@ -227,7 +230,7 @@ export default function ClosePeriodFooter({
             detail={
               balancing === null
                 ? canManage && !isClosed
-                  ? "Not computed yet. Use the check in step 3."
+                  ? "Not computed yet. Use the check in step 4."
                   : undefined
                 : balancingBasis === "closed"
                   ? "As closed"
@@ -280,7 +283,7 @@ export default function ClosePeriodFooter({
       </CloseStep>
 
       <CloseStep
-        n={5}
+        n={6}
         title={`Close ${label}`}
         status={isClosed ? "done" : left.length === 0 ? "todo" : "review"}
         statusLabel={isClosed ? "Closed" : left.length === 0 ? "Ready" : "Not yet"}
@@ -379,7 +382,7 @@ export default function ClosePeriodFooter({
   );
 }
 
-/** One figure in step 4. */
+/** One figure in step 5. */
 function Stat({
   label,
   value,
