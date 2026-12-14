@@ -13,6 +13,7 @@ import {
 import { listConnections } from "@/lib/finance/balances/connections";
 import { formatPeriodLabel } from "@/lib/finance/balances/periods";
 import { listDuplicateReview } from "@/lib/finance/duplicateReview";
+import { countUnassignedLines, totalUnassigned } from "@/lib/finance/unassignedLines";
 import { getParty } from "@/lib/tax/registry";
 import { listSchedules } from "@/lib/tax/schedules";
 import { taskDueStatus } from "@/lib/tax/taskDueStatus";
@@ -52,13 +53,14 @@ export const balanceClose: AlertSource = {
     const periods = unclosedPeriodEnds((events ?? []) as CloseEvent[], today);
     if (periods.length === 0) return [];
 
-    const [config, review, runsByPeriod, tasksByPeriod] = await Promise.all([
+    const [config, review, runsByPeriod, tasksByPeriod, unassignedByPeriod] = await Promise.all([
       readCloseConfig(admin),
       listDuplicateReview(admin),
       // Every open month has its own record now: the nightly job recalculates
       // each one, and a check or a close run from the page is recorded too.
       Promise.all(periods.map((p) => readRecentRecalculations(admin, p, RECALCULATION_WINDOW))),
       Promise.all(periods.map((p) => listTasksForPeriod(admin, p))),
+      Promise.all(periods.map((p) => countUnassignedLines(admin, p).then(totalUnassigned))),
     ]);
     const duplicates = duplicatesByBlockedPeriod(review.pending.map((c) => c.periodEnd), periods);
 
@@ -107,6 +109,21 @@ export const balanceClose: AlertSource = {
         });
       }
 
+      // A close counts every line dated in its month OR EARLIER, so with two
+      // months open the same line blocks both. Each month reports only what is
+      // new to it, the same way a duplicate goes to the first month it blocks.
+      const noAccount = unassignedByPeriod[i] - (i > 0 ? unassignedByPeriod[i - 1] : 0);
+      if (noAccount > 0) {
+        items.push({
+          key: `close-unassigned:${periodEnd}`,
+          title: `${plural(noAccount, "line")} with no account before ${month} can close`,
+          detail: `Money moved and no statement shows where, which leaves the month out of balance by that amount. Give each one an account.`,
+          href,
+          severity: late ? "danger" : "info",
+          when: dueDate,
+        });
+      }
+
       const trouble = recalculationTrouble(runsByPeriod[i]);
       if (trouble) {
         items.push({
@@ -122,7 +139,7 @@ export const balanceClose: AlertSource = {
         });
       }
 
-      if (items.length === before && late && everyTaskAnswered(tasks)) {
+      if (items.length === before && late && everyTaskAnswered(tasks) && unassignedByPeriod[i] === 0) {
         items.push({
           key: `close-period:${periodEnd}`,
           title: `${month} is ready to close`,
