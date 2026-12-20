@@ -842,3 +842,156 @@ export async function getRampBankTransactions(from?: string, to?: string): Promi
   }
   return results;
 }
+
+// ── Writes ───────────────────────────────────────────────────────────────────
+// Everything above only reads. The functions below change things in Ramp, and
+// each was exercised against the live account (direct QuickBooks connection)
+// before being relied on. They run on their own token — see RAMP_WRITE_SCOPES.
+
+/** POST/PATCH to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */
+async function rampWrite(method: "POST" | "PATCH", path: string, body: unknown, what: string): Promise<unknown> {
+  const token = await getRampToken(RAMP_WRITE_SCOPES);
+  const res = await fetch(`${RAMP_BASE}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body:    JSON.stringify(body),
+    cache:   "no-store",
+  });
+  const text = await res.text();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* a non-JSON error page; the status says enough */ }
+  if (data?.error_v2) throw new Error(`${what}: ${data.error_v2.message}`);
+  if (!res.ok) throw new Error(`${what}: HTTP ${res.status}`);
+  return data;
+}
+
+/**
+ * Set the QuickBooks category on a card transaction.
+ *
+ * Takes Ramp's OWN ids for the Category field and the chosen account
+ * (`field_ramp_id` / `ramp_id` on RampGlAccountOption), not QuickBooks' — the
+ * opposite of a bill line. Card transactions are the only thing this endpoint
+ * accepts. A category set this way shows in Ramp as rule-coded (WORKFLOW), not
+ * hand-coded, and re-coding a transaction that is already marked ready for
+ * QuickBooks leaves it ready.
+ */
+export async function codeRampTransaction(transactionId: string, fieldRampId: string, optionRampId: string): Promise<void> {
+  await rampWrite("POST", "/accounting/codings", {
+    object_type: "TRANSACTION",
+    object_id:   transactionId,
+    accounting_coding_selections: [{ accounting_field_id: fieldRampId, accounting_field_option_id: optionRampId }],
+  }, "Ramp coding");
+}
+
+/**
+ * Flag card transactions or reimbursements as reviewed, so Ramp includes them
+ * in its next push to QuickBooks. It does not push by itself: an item marked
+ * here was seen to sit at SYNC_READY afterwards. Bills are not accepted.
+ *
+ * All-or-nothing on Ramp's side: one id it cannot find fails the whole call.
+ */
+export async function markRampReadyToSync(objectType: "TRANSACTION" | "REIMBURSEMENT", ids: string[]): Promise<void> {
+  for (let i = 0; i < ids.length; i += 500) {
+    await rampWrite("POST", "/accounting/ready-to-sync", { object_type: objectType, object_ids: ids.slice(i, i + 500) }, "Ramp ready-to-sync");
+  }
+}
+
+/** One accounting selection in the shape a bill update takes: QuickBooks' ids, not Ramp's. */
+export interface RampBillSelectionInput {
+  field_external_id:        string;
+  field_option_external_id: string;
+}
+
+/** A bill line as it has to be sent back. Amount is DOLLARS, as a decimal string. */
+export interface RampBillLineInput {
+  id:                           string;
+  amount:                       string;
+  memo:                         string | null;
+  purchase_order_line_item_id?: string;
+  accounting_field_selections:  RampBillSelectionInput[];
+}
+
+/** What is needed to edit a bill's lines safely, read fresh from Ramp. */
+export interface RampBillForEdit {
+  id:              string;
+  status:          string;          // OPEN | PAID
+  approval_status: string | null;   // APPROVED | PENDING | …
+  sync_status:     string | null;
+  /** Null when a line carries something this app cannot send back unchanged. */
+  lines:           RampBillLineInput[] | null;
+  /** Why `lines` is null, in words an operator can act on. */
+  unsendable:      string | null;
+}
+
+/**
+ * Turn a bill's lines, as Ramp returns them, into the shape its update takes.
+ *
+ * A bill update REPLACES every line, so anything not sent back is lost. This is
+ * therefore strict: a line with no id, or a selection without both of
+ * QuickBooks' ids (a free-text field, say), makes the whole bill unsendable
+ * rather than being quietly dropped. Exported for tests.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function billLinesForUpdate(rawLines: any[]): { lines: RampBillLineInput[] } | { unsendable: string } {
+  const lines: RampBillLineInput[] = [];
+  for (const [i, li] of rawLines.entries()) {
+    if (typeof li?.id !== "string" || !li.id) return { unsendable: `line ${i + 1} has no id` };
+    const minor = li.amount?.amount;
+    const rate  = li.amount?.minor_unit_conversion_rate ?? 100;
+    if (typeof minor !== "number" || !Number.isFinite(minor) || !rate) return { unsendable: `line ${i + 1} has no amount` };
+
+    const selections: RampBillSelectionInput[] = [];
+    for (const sel of li.accounting_field_selections ?? []) {
+      const field  = sel?.category_info?.external_id;
+      const option = sel?.external_id;
+      if (typeof field !== "string" || !field || typeof option !== "string" || !option) {
+        return { unsendable: `line ${i + 1} has a "${sel?.category_info?.name ?? "custom"}" field this app cannot send back unchanged` };
+      }
+      selections.push({ field_external_id: field, field_option_external_id: option });
+    }
+
+    lines.push({
+      id:     li.id,
+      amount: (minor / rate).toFixed(2),
+      memo:   typeof li.memo === "string" ? li.memo : null,
+      ...(typeof li.purchase_order_line_item_id === "string" && li.purchase_order_line_item_id
+        ? { purchase_order_line_item_id: li.purchase_order_line_item_id } : {}),
+      accounting_field_selections: selections,
+    });
+  }
+  return { lines };
+}
+
+/** Read one bill fresh, in the shape an edit needs. Never from the stored copy: the lines must be current. */
+export async function getRampBillForEdit(billId: string): Promise<RampBillForEdit> {
+  const token = await getRampToken();
+  const res = await fetch(`${RAMP_BASE}/bills/${encodeURIComponent(billId)}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const data: any = await res.json();
+  if (data?.error_v2) throw new Error(`Ramp bill: ${data.error_v2.message}`);
+  if (!res.ok) throw new Error(`Ramp bill: HTTP ${res.status}`);
+
+  const built = billLinesForUpdate(Array.isArray(data.line_items) ? data.line_items : []);
+  return {
+    id:              data.id,
+    status:          data.status ?? "",
+    approval_status: data.approval_status ?? null,
+    sync_status:     data.sync_status ?? null,
+    lines:           "lines" in built ? built.lines : null,
+    unsendable:      "unsendable" in built ? built.unsendable : null,
+  };
+}
+
+/**
+ * Replace a bill's lines. EVERY line must be sent, each with its own id, or
+ * Ramp drops the ones left out — build the list from getRampBillForEdit and
+ * change only what is meant to change. Ramp accepts this for approved bills
+ * only. Verified on a paid bill; an OPEN bill has not been tried, and editing
+ * one may send it back through approval.
+ */
+export async function updateRampBillLines(billId: string, lines: RampBillLineInput[]): Promise<void> {
+  await rampWrite("PATCH", `/bills/${encodeURIComponent(billId)}`, { line_items: lines }, "Ramp bill update");
+}

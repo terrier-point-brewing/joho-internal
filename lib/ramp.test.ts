@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   extractGlAccount,
   extractGlCodingSource,
+  billLinesForUpdate,
   getRampGlAccounts,
   getRampToken,
   RAMP_WRITE_SCOPES,
@@ -327,5 +328,47 @@ describe("getRampToken with write scopes", () => {
     expect(await getRampToken(RAMP_WRITE_SCOPES)).toBe("tok:accounting:write");
     expect(bodies.filter((b) => b === RAMP_WRITE_SCOPES)).toHaveLength(1);
     expect(await getRampToken()).not.toBe("tok:accounting:write");
+  });
+});
+
+describe("billLinesForUpdate", () => {
+  // Shaped from a live bill line.
+  const rawLine = (over: Record<string, unknown> = {}) => ({
+    id: "019fe9e5-0d35", memo: "Rent", purchase_order_line_item_id: null,
+    amount: { amount: 669000, currency_code: "USD", minor_unit_conversion_rate: 100 },
+    accounting_field_selections: [
+      { id: "opt-1", external_id: "1150040043", name: "Rent", category_info: { type: "GL_ACCOUNT", external_id: "QuickbooksCategory", name: "Category" } },
+      { id: "opt-2", external_id: "true", name: "true", category_info: { type: "BILLABLE", external_id: "QuickbooksBillable", name: "Billable" } },
+    ],
+    ...over,
+  });
+
+  // Ramp returns cents and takes dollars back. Sending 669000 would bill $669,000.
+  it("sends the amount back in dollars and every selection by QuickBooks' ids", () => {
+    expect(billLinesForUpdate([rawLine()])).toEqual({
+      lines: [{
+        id: "019fe9e5-0d35", amount: "6690.00", memo: "Rent",
+        accounting_field_selections: [
+          { field_external_id: "QuickbooksCategory", field_option_external_id: "1150040043" },
+          { field_external_id: "QuickbooksBillable", field_option_external_id: "true" },
+        ],
+      }],
+    });
+    expect(billLinesForUpdate([rawLine({ amount: { amount: 4647, minor_unit_conversion_rate: 100 }, memo: "" })])).toMatchObject({ lines: [{ amount: "46.47", memo: "" }] });
+  });
+
+  it("keeps a purchase-order link when the line has one", () => {
+    expect(billLinesForUpdate([rawLine({ purchase_order_line_item_id: "po-1" })])).toMatchObject({ lines: [{ purchase_order_line_item_id: "po-1" }] });
+  });
+
+  // The update replaces every line, so a line that cannot be reproduced exactly
+  // must stop the edit rather than be sent back incomplete.
+  it("refuses the whole bill when a line cannot be sent back unchanged", () => {
+    expect(billLinesForUpdate([rawLine(), rawLine({ id: null })])).toEqual({ unsendable: "line 2 has no id" });
+    expect(billLinesForUpdate([rawLine({ amount: null })])).toEqual({ unsendable: "line 1 has no amount" });
+    const freeText = { id: "x", name: "PO 44", external_id: null, category_info: { type: "OTHER", external_id: "CustomNote", name: "Note" } };
+    expect(billLinesForUpdate([rawLine({ accounting_field_selections: [freeText] })])).toEqual({
+      unsendable: 'line 1 has a "Note" field this app cannot send back unchanged',
+    });
   });
 });
