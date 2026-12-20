@@ -12,6 +12,15 @@ import { Plus, Trash2 } from "lucide-react";
 import { Modal, Field, ModalActions } from "@/app/components/ui/Modal";
 import GrantMatrix from "./GrantMatrix";
 import type { UserRole } from "@/lib/auth";
+import ToggleChip from "@/app/components/ui/ToggleChip";
+import { CHECKLISTS, CHECKLIST_KEYS, type ChecklistKey } from "@/lib/alerts/checklists";
+
+/** Chip labels for the Checklists column, short so three fit on one line; the hover text carries the name. */
+const CHECKLIST_SHORT: Record<ChecklistKey, string> = {
+  finance_controller: "FC",
+  general_manager: "GM",
+  taproom_manager: "TM",
+};
 
 interface Profile {
   id: string;
@@ -21,6 +30,8 @@ interface Profile {
   partner_id: string | null;
   /** Gets the morning alert digest (lib/cron/jobs/alertDigest.ts). Never true for a partner. */
   alert_emails_enabled: boolean;
+  /** Standing checklists Home leads with for this person (lib/alerts/checklists.ts). Confers no access. */
+  checklists: ChecklistKey[];
   created_at: string;
   email_confirmed: boolean;
 }
@@ -150,6 +161,25 @@ export default function UserManagement() {
     }
   }
 
+  async function handleChecklist(userId: string, key: ChecklistKey, on: boolean) {
+    setApiError(null);
+    const current = users.find((u) => u.id === userId)?.checklists ?? [];
+    const next = on ? [...current.filter((k) => k !== key), key] : current.filter((k) => k !== key);
+    qc.setQueryData<Profile[]>(QUERY_KEY, (prev) =>
+      prev?.map((u) => (u.id === userId ? { ...u, checklists: next } : u))
+    );
+    const res = await fetch(`/api/admin/users/${userId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checklists: next }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setApiError(data.error ?? "Failed to change checklists");
+      qc.invalidateQueries({ queryKey: QUERY_KEY });
+    }
+  }
+
   async function handleDeleteUser(userId: string) {
     if (!confirm("Delete this user? This cannot be undone.")) return;
     const res = await fetch(`/api/admin/users/${userId}`, { method: "DELETE" });
@@ -238,6 +268,24 @@ export default function UserManagement() {
                           <option key={p.id} value={p.id}>{p.company_name}</option>
                         ))}
                       </select>
+                    )}
+                    {!(u.role === "partner" || awaitingCompany.has(u.id)) && (
+                      <div
+                        className="flex items-center gap-1 basis-full"
+                        title="The standing to-do list Home leads with for this person. It grants no access: what they can open is still their role."
+                      >
+                        <span className="text-xs text-muted mr-1">Checklists</span>
+                        {CHECKLIST_KEYS.map((k) => (
+                          <span key={k} title={`${CHECKLISTS[k].label} checklist`}>
+                            <ToggleChip
+                              active={(u.checklists ?? []).includes(k)}
+                              onClick={() => handleChecklist(u.id, k, !(u.checklists ?? []).includes(k))}
+                            >
+                              {CHECKLIST_SHORT[k]}
+                            </ToggleChip>
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
                 ),

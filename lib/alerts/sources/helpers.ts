@@ -35,3 +35,12 @@ export function one<T>(rel: T | T[] | null | undefined): T | null {
   if (rel == null) return null;
   return Array.isArray(rel) ? rel[0] ?? null : rel;
 }
+
+/** "2026-12-14" -> "Dec 14". */
+export function shortDate(iso: string): string {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+export function periodLabel(start: string, end: string): string {
+  return `${shortDate(start)} – ${shortDate(end)}`;
+}

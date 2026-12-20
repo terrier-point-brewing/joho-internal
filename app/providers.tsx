@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 import type { AuthMe } from "@/lib/auth/me";
 
@@ -15,7 +15,14 @@ export default function Providers({
   // One QueryClient per browser session. Created in state so it isn't recreated
   // on re-render, and never shared across requests (each client gets its own).
   const [queryClient] = useState(() => {
-    const client = new QueryClient({
+    const client: QueryClient = new QueryClient({
+      // Any saved change may have just finished somebody's to-do, so every
+      // successful mutation marks the alert center stale. It refetches only if
+      // something is showing it (Home, or the checklist dock), so this costs
+      // nothing on a screen where neither is mounted.
+      mutationCache: new MutationCache({
+        onSuccess: () => { client.invalidateQueries({ queryKey: queryKeys.home.all() }); },
+      }),
       defaultOptions: {
         queries: {
           // Internal tool: keep behavior predictable and close to the old

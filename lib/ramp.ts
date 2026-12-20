@@ -151,6 +151,13 @@ export interface RampBill {
   memo:            string | null;
   invoice_number:  string | null;
   sync_status:     string | null;  // raw Ramp QB sync_status: NOT_SYNCED | BILL_SYNCED | BILL_AND_PAYMENT_SYNCED
+  /**
+   * Where the bill stands in Ramp's approval chain, passed through as sent:
+   * PENDING and APPROVED have been seen. Separate from `status`, which only
+   * says paid or not — an OPEN bill is either waiting on an approver or
+   * approved and waiting on its payment date, and those need different people.
+   */
+  approval_status: string | null;
   remote_id:       string | null;  // the QuickBooks object id Ramp created for this bill
   line_items:      RampBillLineItem[];
   /**
@@ -349,6 +356,7 @@ export async function getRampBills(from?: string, to?: string): Promise<RampBill
         memo:            b.memo ?? b.vendor_memo ?? null,
         invoice_number:  b.invoice_number ?? null,
         sync_status:     b.sync_status ?? null,
+        approval_status: typeof b.approval_status === "string" && b.approval_status ? b.approval_status : null,
         remote_id:       b.remote_id ?? null,
         line_items: (b.line_items ?? []).map((li: Record<string, unknown>) => ({
           amount:                      parseAmount(li.amount),

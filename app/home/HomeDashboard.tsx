@@ -1,37 +1,45 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { fetchJson } from "@/app/production/hooks/queries";
+import ButtonGroup from "@/app/components/ButtonGroup";
+import { useHomeAlerts, type HomeAlertsResponse } from "./useHomeAlerts";
+import { useExternalReturn, type ExternalReturn } from "./useExternalReturn";
 import PageHeader from "@/app/components/PageHeader";
 import StickyHeader from "@/app/components/StickyHeader";
 import Badge from "@/app/components/ui/Badge";
 import Banner from "@/app/components/ui/Banner";
 import Card from "@/app/components/ui/Card";
-import { queryKeys } from "@/lib/query-keys";
 import type { AlertGroup, AlertItem, AlertSection } from "@/lib/alerts/types";
 import { SECTION_LABEL, SECTION_ORDER } from "@/lib/alerts/types";
+import {
+  CHECKLISTS,
+  CHECKLIST_KEYS,
+  checklistStatus,
+  claimedSources,
+  type Checklist,
+  type ChecklistKey,
+  type StepStatus,
+} from "@/lib/alerts/checklists";
 
-export interface HomeAlertsResponse {
-  today: string;
-  generated_at: string;
-  groups: AlertGroup[];
-  counts: { total: number; danger: number };
-  email_enabled: boolean;
-}
+/** "mine" is the person's own Home; a checklist key previews that job's list. */
+type View = "mine" | ChecklistKey;
 
 /** How many items a group shows before offering the rest behind its link. */
 const PREVIEW = 6;
 
 export default function HomeDashboard() {
-  const { data, isLoading, error, refetch, isFetching } = useQuery({
-    queryKey: queryKeys.home.alerts(),
-    queryFn: () => fetchJson<HomeAlertsResponse>("/api/home/alerts"),
-    staleTime: 60_000,
-  });
+  const { data, isLoading, error, refetch, isFetching } = useHomeAlerts({ always: true });
+  const external = useExternalReturn(() => refetch());
+  const [view, setView] = useState<View>("mine");
 
   const groups = data?.groups ?? [];
-  const sections = SECTION_ORDER.filter((s) => groups.some((g) => g.section === s));
+  const shown: ChecklistKey[] = view === "mine" ? data?.checklists ?? [] : [view];
+  // In a person's own view the checklists lead and everything they do not
+  // claim follows; a preview of one job shows that job's list and nothing else.
+  const claimed = claimedSources(shown);
+  const rest = view === "mine" ? groups.filter((g) => !claimed.has(g.key)) : [];
+  const sections = SECTION_ORDER.filter((s) => rest.some((g) => g.section === s));
 
   return (
     <main className="px-4 sm:px-6">
@@ -48,9 +56,26 @@ export default function HomeDashboard() {
 
         {data && (
           <>
-            <Summary data={data} refreshing={isFetching} onRefresh={() => refetch()} />
+            {data.can_view_all_checklists && (
+              <ButtonGroup<View>
+                label="Whose list to show"
+                collapse
+                activeKey={view}
+                onSelect={setView}
+                tabs={[
+                  { key: "mine", label: "My Home" },
+                  ...CHECKLIST_KEYS.map((k) => ({ key: k, label: CHECKLISTS[k].label })),
+                ]}
+              />
+            )}
 
-            {sections.length === 0 && (
+            {view === "mine" && <Summary data={data} refreshing={isFetching} onRefresh={() => refetch()} />}
+
+            {shown.map((key) => (
+              <ChecklistCard key={key} checklist={CHECKLISTS[key]} groups={groups} external={external} />
+            ))}
+
+            {view === "mine" && shown.length === 0 && sections.length === 0 && (
               <Card>
                 <p className="text-sm text-secondary">
                   Nothing here is yours to act on yet. The alert center lists work for the areas your account can open;
@@ -59,13 +84,122 @@ export default function HomeDashboard() {
               </Card>
             )}
 
+            {shown.length > 0 && sections.length > 0 && (
+              <h3 className="text-sm font-semibold text-strong mt-2">Everything else you can act on</h3>
+            )}
+
             {sections.map((section) => (
-              <SectionBlock key={section} section={section} groups={groups.filter((g) => g.section === section)} />
+              <SectionBlock key={section} section={section} groups={rest.filter((g) => g.section === section)} />
             ))}
           </>
         )}
       </div>
     </main>
+  );
+}
+
+// ── Checklists ───────────────────────────────────────────────────────────────
+
+/** How many items a step lists before sending the reader to the full list. */
+const STEP_PREVIEW = 3;
+
+function ChecklistCard({ checklist, groups, external }: { checklist: Checklist; groups: AlertGroup[]; external: ExternalReturn }) {
+  const steps = checklistStatus(checklist, groups);
+  const done = steps.filter((s) => s.state === "done").length;
+  const urgent = steps.some((s) => s.state === "urgent");
+  const allDone = done === steps.length;
+  return (
+    <Card className={allDone ? "border-success-border" : urgent ? "border-danger-border" : ""} padding="p-0">
+      <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-3">
+        <h3 className="text-sm font-semibold text-strong">{checklist.label} checklist</h3>
+        <span className={`text-xs ${allDone ? "text-success" : "text-muted"}`}>
+          {allDone ? "All done" : `${done} of ${steps.length} done`}
+        </span>
+      </div>
+      <ol className="flex flex-col divide-y divide-line/60 border-t border-line/60">
+        {steps.map((status, i) => <StepRow key={status.step.key} index={i + 1} status={status} external={external} />)}
+      </ol>
+    </Card>
+  );
+}
+
+const MARKER: Record<StepStatus["state"], string> = {
+  done: "border-success-border text-success",
+  todo: "border-info-border text-info",
+  urgent: "border-danger-border text-danger",
+  error: "border-danger-border text-danger",
+  no_access: "border-line-strong text-faint",
+};
+
+function StepRow({ index, status, external }: { index: number; status: StepStatus; external: ExternalReturn }) {
+  const { step, state, groups, count } = status;
+  const open = groups.filter((g) => g.items.length > 0 || g.error);
+  return (
+    <li className="px-4 py-3">
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden
+          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold ${MARKER[state]}`}
+        >
+          {state === "done" ? "✓" : index}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className={`text-sm font-medium ${state === "done" ? "text-secondary" : "text-strong"}`}>{step.title}</span>
+            {count > 0 && <Badge tone={state === "urgent" ? "danger" : "info"}>{count}</Badge>}
+            {state === "done" && <span className="text-xs text-success">Done</span>}
+          </div>
+          <p className="text-xs text-muted mt-0.5">{step.summary}</p>
+
+          {state === "no_access" && (
+            <p className="mt-2 rounded border border-accent-border/40 bg-accent-muted/20 px-3 py-2 text-xs text-accent-soft">
+              This account cannot open the screens this step is checked from, so it cannot be shown as done or not.
+              An admin can change that under Settings → Environment → Users.
+            </p>
+          )}
+
+          {open.map((g) => <StepGroup key={g.key} group={g} labelled={open.length > 1} />)}
+
+          {status.hiddenSources > 0 && state !== "no_access" && (
+            <p className="mt-2 text-xs text-faint">
+              Part of this step is checked from a screen this account cannot open, and is not counted here.
+            </p>
+          )}
+        </div>
+        {step.external && state !== "done" && (
+          <a
+            href={step.external.url}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-secondary btn-xxs whitespace-nowrap"
+            onClick={() => external.leftFor(step.external!.label)}
+          >
+            {external.rereading === step.external.label ? `Re-reading ${step.external.label}…` : `Open ${step.external.label} ↗`}
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function StepGroup({ group, labelled }: { group: AlertGroup; labelled: boolean }) {
+  const shown = group.items.slice(0, STEP_PREVIEW);
+  const rest = group.items.length - shown.length;
+  return (
+    <div className="mt-2">
+      {labelled && <div className="text-xs font-medium text-secondary">{group.label}</div>}
+      {group.error && <Banner className="mt-1">Could not check this: {group.error}</Banner>}
+      {shown.length > 0 && (
+        <ul className="flex flex-col divide-y divide-line/60">
+          {shown.map((item) => <ItemRow key={item.key} item={item} />)}
+        </ul>
+      )}
+      {rest > 0 && (
+        <Link href={group.href} className="block mt-1 text-xs text-muted hover:text-body">
+          and {rest} more →
+        </Link>
+      )}
+    </div>
   );
 }
 

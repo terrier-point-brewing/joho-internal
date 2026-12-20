@@ -87,6 +87,8 @@ const EXPECTED: Record<keyof typeof CAP, { scope: ScopeKey; level: Level }> = {
   payrollOperate: { scope: "payroll", level: "operate" },
   payrollManage: { scope: "payroll", level: "manage" },
   payrollDayOverride: { scope: "payroll", level: "operate" },
+  cashDepositsRead: { scope: "payroll", level: "read" },
+  cashDepositsRecord: { scope: "payroll", level: "operate" },
 
   businessSettingsManage: { scope: "org.business", level: "manage" },
   usersManage: { scope: "org.users", level: "manage" },

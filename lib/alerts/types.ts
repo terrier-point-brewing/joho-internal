@@ -21,7 +21,7 @@ import type { Capability } from "@/lib/auth/capabilities";
  */
 export type AlertSeverity = "danger" | "info";
 
-export type AlertSection = "production" | "finance" | "settings";
+export type AlertSection = "taproom" | "production" | "finance" | "settings";
 
 export interface AlertItem {
   /** Stable within a run; used as the React key and to dedupe in tests. */
@@ -71,9 +71,10 @@ export interface AlertSource extends AlertSourceDefinition {
 }
 
 export const SECTION_LABEL: Record<AlertSection, string> = {
+  taproom: "Taproom",
   production: "Production",
   finance: "Finance",
   settings: "Settings",
 };
 
-export const SECTION_ORDER: AlertSection[] = ["production", "finance", "settings"];
+export const SECTION_ORDER: AlertSection[] = ["taproom", "production", "finance", "settings"];

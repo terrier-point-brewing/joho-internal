@@ -26,7 +26,8 @@ import {
   unclosedPeriodEnds,
   type CloseEvent,
 } from "./closeReadiness";
-import { plural } from "./helpers";
+import { fetchAllRows } from "@/lib/supabase/paginate";
+import { agedSeverity, dollars, periodLabel, plural, shortDate } from "./helpers";
 
 // ── Month-end close ──────────────────────────────────────────────────────────
 // Everything the Close button would refuse on, for every month still open: an
@@ -187,6 +188,228 @@ export const taxFilings: AlertSource = {
   },
 };
 
+// ── Payroll to run in Gusto ──────────────────────────────────────────────────
+// The app has no line into Gusto. What it does know is each pay period's own
+// trail: locked or not, whether Gusto's payroll journal has been uploaded, and
+// whether the bank payment has been matched to it. A period is finished when
+// all three are true, so each missing one is the next thing to do.
+
+/** How far back a finished-looking period is still chased. */
+const PAYROLL_LOOKBACK_DAYS = 90;
+/** Days after the due date before an unmatched bank payment is worth raising. */
+const PAYROLL_MATCH_GRACE_DAYS = 5;
+
+export const payrollGusto: AlertSource = {
+  key: "payroll-gusto",
+  label: "Payroll to run in Gusto",
+  section: "finance",
+  href: "/finance/payroll",
+  requires: CAP.payrollManage,
+  async load(admin, { today }) {
+    const since = new Date(Date.parse(`${today}T00:00:00Z`) - PAYROLL_LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const { data: periods, error } = await admin
+      .from("pay_periods")
+      .select("id, start_date, end_date, due_date, status")
+      .gte("end_date", since)
+      .order("start_date", { ascending: true });
+    if (error) throw new Error(error.message);
+    type Period = { id: string; start_date: string; end_date: string; due_date: string | null; status: "open" | "locked" };
+    const rows = (periods ?? []) as Period[];
+    if (rows.length === 0) return [];
+
+    const ids = rows.map((p) => p.id);
+    const [reports, matches] = await Promise.all([
+      admin.from("payroll_gl_reports").select("pay_period_id").is("superseded_at", null).in("pay_period_id", ids),
+      admin.from("payroll_period_expense_matches").select("pay_period_id").in("pay_period_id", ids),
+    ]);
+    if (reports.error) throw new Error(reports.error.message);
+    if (matches.error) throw new Error(matches.error.message);
+    const hasReport = new Set(((reports.data ?? []) as { pay_period_id: string }[]).map((r) => r.pay_period_id));
+    const hasMatch = new Set(((matches.data ?? []) as { pay_period_id: string }[]).map((r) => r.pay_period_id));
+
+    const items: AlertItem[] = [];
+    for (const p of rows) {
+      const label = periodLabel(p.start_date, p.end_date);
+      const href = `/finance/payroll/${p.id}`;
+      const due = p.due_date ? `Due ${shortDate(p.due_date)}. ` : "";
+      const late = !!p.due_date && today >= p.due_date;
+
+      if (p.status === "open") {
+        if (today <= p.end_date) continue;
+        items.push({
+          key: `payroll-lock:${p.id}`,
+          title: `Payroll for ${label} is ready to review and run`,
+          detail: `${due}Check the hours and tips, lock the period, then run it in Gusto.`,
+          href,
+          severity: late ? "danger" : "info",
+          when: p.due_date ?? p.end_date,
+        });
+      } else if (!hasReport.has(p.id)) {
+        items.push({
+          key: `payroll-report:${p.id}`,
+          title: `Run payroll for ${label} in Gusto and upload its report`,
+          detail: `${due}The period is locked. Once Gusto has run, upload the payroll journal here so the books carry what was actually paid.`,
+          href,
+          severity: late ? "danger" : "info",
+          when: p.due_date ?? p.end_date,
+        });
+      } else if (!hasMatch.has(p.id) && p.due_date && daysSince(p.due_date, today) >= PAYROLL_MATCH_GRACE_DAYS) {
+        items.push({
+          key: `payroll-match:${p.id}`,
+          title: `Payroll for ${label} is not matched to its bank payment`,
+          detail: "Gusto's report is in, and no withdrawal has been matched to it. Match the payment so the two can be checked against each other.",
+          href,
+          severity: "info",
+          when: p.due_date,
+        });
+      }
+    }
+    return items;
+  },
+};
+
+function daysSince(iso: string, today: string): number {
+  return Math.floor((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${iso.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
+}
+
+// ── Open bills in Ramp ───────────────────────────────────────────────────────
+// Bills Ramp reports as OPEN at the last sync, split by what they are waiting
+// for. A bill PENDING approval needs a person; an approved one is only waiting
+// for its payment date, and becomes somebody's problem once it has sat for a
+// month. A bill stored before approval state was read is listed as unpaid
+// until the next sync fills it in.
+
+/** An approved bill still unpaid this long after its date is worth a look. */
+const APPROVED_BILL_STALE_DAYS = 30;
+
+export const rampOpenBills: AlertSource = {
+  key: "ramp-open-bills",
+  label: "Bills to approve or pay in Ramp",
+  section: "finance",
+  href: "/finance/transactions/expenses",
+  requires: CAP.financeTransactionsRead,
+  async load(admin, { today }) {
+    const { data, error } = await admin
+      .from("expenses")
+      .select("source_transaction_id, merchant_name, amount_cents, accounting_date, ramp_approval_status")
+      .eq("ramp_object", "bill")
+      .eq("state", "OPEN")
+      .is("excluded_at", null)
+      .order("accounting_date", { ascending: true })
+      .limit(1000);
+    if (error) throw new Error(error.message);
+    type Row = { source_transaction_id: string; merchant_name: string | null; amount_cents: number; accounting_date: string | null; ramp_approval_status: string | null };
+
+    // One bill is one row per line item (`<billId>:<line>`); the alert is per bill.
+    const bills = new Map<string, { vendor: string; cents: number; date: string | null; approval: string | null }>();
+    for (const r of (data ?? []) as Row[]) {
+      const id = r.source_transaction_id.split(":")[0];
+      const bill = bills.get(id) ?? { vendor: r.merchant_name?.trim() || "A vendor", cents: 0, date: r.accounting_date, approval: r.ramp_approval_status };
+      bill.cents += Math.abs(r.amount_cents);
+      bills.set(id, bill);
+    }
+
+    const items: AlertItem[] = [];
+    for (const [id, b] of bills) {
+      const href = `/finance/transactions/expenses?q=${encodeURIComponent(b.vendor)}`;
+      const dated = `Bill dated ${b.date ?? "an unknown date"}.`;
+      if (b.approval === "APPROVED") {
+        // Approved and inside its terms is Ramp doing its job, not a to-do.
+        if (daysSince(b.date ?? today, today) < APPROVED_BILL_STALE_DAYS) continue;
+        items.push({
+          key: `ramp-bill-unpaid:${id}`,
+          title: `${b.vendor} — ${dollars(b.cents)} approved and still unpaid`,
+          detail: `${dated} Check its payment date in Ramp.`,
+          href,
+          severity: "info",
+          when: b.date,
+        });
+      } else {
+        items.push({
+          key: `ramp-bill-approve:${id}`,
+          title: `${b.vendor} — ${dollars(b.cents)} ${b.approval ? "waiting for approval" : "unpaid"}`,
+          detail: `${dated} ${b.approval ? "Approve or reject it in Ramp." : "Approve it or schedule the payment in Ramp."}`,
+          href,
+          severity: agedSeverity(b.date, today, b.approval ? 7 : 30),
+          when: b.date,
+        });
+      }
+    }
+    return items;
+  },
+};
+
+// ── Ramp transactions QuickBooks does not have ───────────────────────────────
+// Ramp says, for every transaction, whether it has gone to QuickBooks. One that
+// has not is almost always missing its category or receipt, and Ramp will not
+// send it until that is fixed there. One line per kind, not per transaction:
+// the work is done in Ramp, and a hundred rows here would bury everything else.
+
+const QB_KIND: Record<string, { one: string; many: string }> = {
+  card: { one: "card transaction", many: "card transactions" },
+  bill: { one: "bill", many: "bills" },
+  reimbursement: { one: "reimbursement", many: "reimbursements" },
+  bank: { one: "bank withdrawal", many: "bank withdrawals" },
+};
+
+export const rampQuickbooks: AlertSource = {
+  key: "ramp-quickbooks",
+  label: "Ramp transactions not in QuickBooks",
+  section: "finance",
+  href: "/finance/transactions/expenses?qbsync=not_synced",
+  requires: CAP.financeTransactionsRead,
+  async load(admin, { today }) {
+    type Row = { ramp_object: string | null; qb_sync_status: string; state: string | null; accounting_date: string | null };
+    const rows = await fetchAllRows<Row>(() =>
+      admin
+        .from("expenses")
+        .select("ramp_object, qb_sync_status, state, accounting_date")
+        .in("qb_sync_status", ["NOT_SYNC_READY", "NOT_SYNCED", "BILL_SYNCED"])
+        .is("excluded_at", null)
+        .order("id", { ascending: true }),
+    );
+
+    // A month that has ended is one QuickBooks cannot be closed for while these sit outside it.
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const href = "/finance/transactions/expenses?qbsync=not_synced";
+    const items: AlertItem[] = [];
+
+    const summarise = (key: string, subset: Row[], title: (n: number) => string, fix: string) => {
+      if (subset.length === 0) return;
+      const dates = subset.map((r) => r.accounting_date).filter((d): d is string => !!d).sort();
+      const stale = subset.filter((r) => r.accounting_date && r.accounting_date < monthStart).length;
+      items.push({
+        key,
+        title: title(subset.length),
+        detail: `${stale > 0 ? `${stale} from a month that has already ended, which holds up closing it. ` : ""}${fix}`,
+        href,
+        severity: stale > 0 ? "danger" : "info",
+        when: dates[0] ?? null,
+      });
+    };
+
+    for (const [kind, noun] of Object.entries(QB_KIND)) {
+      // A card charge that has not cleared cannot be coded yet.
+      const waiting = rows.filter((r) =>
+        (r.ramp_object ?? "card") === kind && r.qb_sync_status !== "BILL_SYNCED" && r.state !== "PENDING");
+      summarise(
+        `ramp-qb:${kind}`,
+        waiting,
+        (n) => `${n} ${n === 1 ? noun.one : noun.many} not in QuickBooks`,
+        "Add the QuickBooks category (and receipt) in Ramp; it syncs once complete.",
+      );
+    }
+
+    summarise(
+      "ramp-qb:bill-payment",
+      rows.filter((r) => r.qb_sync_status === "BILL_SYNCED" && r.state === "PAID"),
+      (n) => `${plural(n, "paid bill")} whose payment is not in QuickBooks`,
+      "QuickBooks still shows these as owed. Re-sync the payment from Ramp.",
+    );
+    return items;
+  },
+};
+
 // ── Integrations that stopped working ────────────────────────────────────────
 
 export const connections: AlertSource = {
@@ -214,4 +437,4 @@ export const connections: AlertSource = {
   },
 };
 
-export const FINANCE_SOURCES: AlertSource[] = [balanceClose, taxFilings, connections];
+export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, rampQuickbooks, balanceClose, taxFilings, connections];
