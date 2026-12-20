@@ -286,7 +286,7 @@ export const rampOpenBills: AlertSource = {
   key: "ramp-open-bills",
   label: "Bills to approve or pay in Ramp",
   section: "finance",
-  href: "/finance/transactions/expenses",
+  href: "/finance/transactions/review?view=bills",
   requires: CAP.financeTransactionsRead,
   async load(admin, { today }) {
     const { data, error } = await admin
@@ -342,8 +342,20 @@ export const rampOpenBills: AlertSource = {
 // ── Ramp transactions QuickBooks does not have ───────────────────────────────
 // Ramp says, for every transaction, whether it has gone to QuickBooks. One that
 // has not is almost always missing its category or receipt, and Ramp will not
-// send it until that is fixed there. One line per kind, not per transaction:
-// the work is done in Ramp, and a hundred rows here would bury everything else.
+// send it until that is fixed. One line per kind, not per transaction: a hundred
+// rows here would bury everything else. Cards, bills and reimbursements link to
+// the Review tab, where the category is chosen and sent to Ramp; a bank
+// withdrawal can only be coded in Ramp, so it links to the ledger.
+
+/** Where each kind is worked. Review has no bank withdrawals: Ramp takes no category for one from outside. */
+const REVIEW_HREF = "/finance/transactions/review";
+const LEDGER_HREF = "/finance/transactions/expenses?qbsync=not_synced";
+const QB_FIX: Record<string, { href: string; fix: string }> = {
+  card: { href: REVIEW_HREF, fix: "Choose the account under Review and mark it ready; Ramp sends it on." },
+  reimbursement: { href: `${REVIEW_HREF}?view=send`, fix: "Mark it ready under Review once it has a category; a missing category is added in Ramp." },
+  bill: { href: REVIEW_HREF, fix: "Choose the account under Review, then push the bill to QuickBooks from Ramp." },
+  bank: { href: LEDGER_HREF, fix: "Add the QuickBooks category in Ramp; it syncs once complete." },
+};
 
 const QB_KIND: Record<string, { one: string; many: string }> = {
   card: { one: "card transaction", many: "card transactions" },
@@ -356,7 +368,7 @@ export const rampQuickbooks: AlertSource = {
   key: "ramp-quickbooks",
   label: "Ramp transactions not in QuickBooks",
   section: "finance",
-  href: "/finance/transactions/expenses?qbsync=not_synced",
+  href: REVIEW_HREF,
   requires: CAP.financeTransactionsRead,
   async load(admin, { today }) {
     type Row = { ramp_object: string | null; qb_sync_status: string; state: string | null; accounting_date: string | null };
@@ -371,10 +383,9 @@ export const rampQuickbooks: AlertSource = {
 
     // A month that has ended is one QuickBooks cannot be closed for while these sit outside it.
     const monthStart = `${today.slice(0, 7)}-01`;
-    const href = "/finance/transactions/expenses?qbsync=not_synced";
     const items: AlertItem[] = [];
 
-    const summarise = (key: string, subset: Row[], title: (n: number) => string, fix: string) => {
+    const summarise = (key: string, subset: Row[], title: (n: number) => string, fix: string, href: string) => {
       if (subset.length === 0) return;
       const dates = subset.map((r) => r.accounting_date).filter((d): d is string => !!d).sort();
       const stale = subset.filter((r) => r.accounting_date && r.accounting_date < monthStart).length;
@@ -396,7 +407,8 @@ export const rampQuickbooks: AlertSource = {
         `ramp-qb:${kind}`,
         waiting,
         (n) => `${n} ${n === 1 ? noun.one : noun.many} not in QuickBooks`,
-        "Add the QuickBooks category (and receipt) in Ramp; it syncs once complete.",
+        QB_FIX[kind].fix,
+        QB_FIX[kind].href,
       );
     }
 
@@ -405,6 +417,7 @@ export const rampQuickbooks: AlertSource = {
       rows.filter((r) => r.qb_sync_status === "BILL_SYNCED" && r.state === "PAID"),
       (n) => `${plural(n, "paid bill")} whose payment is not in QuickBooks`,
       "QuickBooks still shows these as owed. Re-sync the payment from Ramp.",
+      LEDGER_HREF,
     );
     return items;
   },
