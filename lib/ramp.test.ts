@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   extractGlAccount,
+  extractGlCodingSource,
+  getRampGlAccounts,
+  getRampToken,
+  RAMP_WRITE_SCOPES,
   toRampDatetime,
   normalizeCounterparty,
   getRampAccountBalanceHistory,
@@ -223,5 +227,105 @@ describe("getRampAccountBalanceHistory", () => {
     expect(await getRampAccountBalanceHistory("acct-1", "2026-07-25", "2026-07-31")).toEqual([
       { date: "2026-07-31", balance_cents: 0, currency_code: "USD" },
     ]);
+  });
+});
+
+describe("extractGlCodingSource", () => {
+  const gl = (source: unknown) => ({ id: "opt-1", name: "Supplies", external_code: "5240", category_info: { type: "GL_ACCOUNT" }, source });
+
+  it("reads who coded the GL selection, upper-cased", () => {
+    expect(extractGlCodingSource({ line_items: [{ accounting_field_selections: [gl({ type: "MANUAL" })] }] })).toBe("MANUAL");
+    expect(extractGlCodingSource({ accounting_field_selections: [gl({ type: "workflow" })] })).toBe("WORKFLOW");
+  });
+
+  it("ignores the source on a selection that is not the GL account", () => {
+    const vendor = { id: "v-1", name: "Amazon", category_info: { type: "MERCHANT" }, source: { type: "WORKFLOW" } };
+    expect(extractGlCodingSource({ accounting_field_selections: [vendor], line_items: [{ accounting_field_selections: [gl({ type: "MANUAL" })] }] })).toBe("MANUAL");
+  });
+
+  it("is null when Ramp gives no source, and when nothing is coded", () => {
+    expect(extractGlCodingSource({ accounting_field_selections: [gl(null)] })).toBeNull();
+    expect(extractGlCodingSource({ accounting_field_selections: [gl(undefined)] })).toBeNull();
+    expect(extractGlCodingSource({ accounting_field_selections: [] })).toBeNull();
+    expect(extractGlCodingSource(null)).toBeNull();
+  });
+});
+
+describe("getRampGlAccounts", () => {
+  beforeEach(() => {
+    process.env.RAMP_CLIENT_ID = "id";
+    process.env.RAMP_CLIENT_SECRET = "secret";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Shaped from the live /accounting/accounts payload.
+  const account = (over: Record<string, unknown> = {}) => ({
+    id: "1150040086", ramp_id: "fdb2f000-0000-4000-8000-000000000001", code: "1250", name: "Inventory Assets:Work in Process",
+    classification: "ASSET", is_active: true,
+    gl_account_category_info: { name: "Category", id: "QuickbooksCategory", ramp_id: "78cfe176-2ba6-4786-afdf-85e9002ebf23" },
+    ...over,
+  });
+
+  function stubPages(pages: unknown[]) {
+    let i = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).includes("/token")) return { ok: true, json: async () => ({ access_token: "tok", expires_in: 3600 }) };
+      return { ok: true, status: 200, json: async () => pages[i++] };
+    }));
+  }
+
+  it("keeps both ids, the account number and the field ids, across pages", async () => {
+    stubPages([
+      { data: [account()], page: { next: "https://api.ramp.com/developer/v1/accounting/accounts?start=x" } },
+      { data: [account({ id: "1150040087", ramp_id: "r-2", code: "", is_active: false, gl_account_category_info: null })], page: { next: null } },
+    ]);
+    expect(await getRampGlAccounts()).toEqual([
+      {
+        ramp_id: "fdb2f000-0000-4000-8000-000000000001", external_id: "1150040086", code: "1250", name: "Inventory Assets:Work in Process",
+        classification: "ASSET", is_active: true, field_ramp_id: "78cfe176-2ba6-4786-afdf-85e9002ebf23", field_external_id: "QuickbooksCategory",
+      },
+      {
+        ramp_id: "r-2", external_id: "1150040087", code: null, name: "Inventory Assets:Work in Process",
+        classification: "ASSET", is_active: false, field_ramp_id: null, field_external_id: null,
+      },
+    ]);
+  });
+
+  it("drops an account missing either id, since nothing could code to it", async () => {
+    stubPages([{ data: [account({ ramp_id: null }), account({ id: "" }), account()], page: { next: null } }]);
+    expect(await getRampGlAccounts()).toHaveLength(1);
+  });
+
+  it("treats a missing is_active as active", async () => {
+    stubPages([{ data: [account({ is_active: undefined })], page: { next: null } }]);
+    expect((await getRampGlAccounts())[0].is_active).toBe(true);
+  });
+});
+
+describe("getRampToken with write scopes", () => {
+  beforeEach(() => {
+    process.env.RAMP_CLIENT_ID = "id";
+    process.env.RAMP_CLIENT_SECRET = "secret";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Ramp issues a token WITHOUT a scope the app lacks rather than refusing, so
+  // the gap would otherwise only surface later as a bare 403 on the write.
+  it("refuses a token that came back without a requested write scope", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ access_token: "tok", expires_in: 3600, scope: "accounting:write" }) })));
+    await expect(getRampToken(RAMP_WRITE_SCOPES)).rejects.toThrow(/not been granted transactions:write, bills:write, reimbursements:write/);
+  });
+
+  it("asks for the write scopes on their own token and caches it apart from the read token", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: URLSearchParams }) => {
+      const scope = init.body.get("scope") ?? "";
+      bodies.push(scope);
+      return { ok: true, json: async () => ({ access_token: `tok:${scope.split(" ")[0]}`, expires_in: 3600, scope }) };
+    }));
+    expect(await getRampToken(RAMP_WRITE_SCOPES)).toBe("tok:accounting:write");
+    expect(await getRampToken(RAMP_WRITE_SCOPES)).toBe("tok:accounting:write");
+    expect(bodies.filter((b) => b === RAMP_WRITE_SCOPES)).toHaveLength(1);
+    expect(await getRampToken()).not.toBe("tok:accounting:write");
   });
 });

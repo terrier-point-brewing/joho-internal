@@ -5,11 +5,25 @@ const RAMP_BASE      = "https://api.ramp.com/developer/v1";
 const RAMP_SCOPES    =
   "transactions:read statements:read cards:read users:read business:read reimbursements:read bills:read banking:read transfers:read accounting:read treasury:read";
 
-let _tokenCache: { token: string; expiresAt: number } | null = null;
+/**
+ * The scopes that let this app CHANGE things in Ramp: set a category, edit a
+ * bill, mark something ready for QuickBooks. Requested on their own token, by
+ * the handful of functions that write, so that every read in this file keeps
+ * running on a token that cannot change anything.
+ *
+ * Nothing here moves money or changes who can spend: payments, cards, funds,
+ * limits and users are not granted to this app in Ramp at all, and must not be
+ * added here.
+ */
+export const RAMP_WRITE_SCOPES = "accounting:write transactions:write bills:write reimbursements:write";
 
-export async function getRampToken(): Promise<string> {
+/** One cached token per scope set, so a write token is never handed to a read. */
+const _tokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+export async function getRampToken(scopes: string = RAMP_SCOPES): Promise<string> {
   const now = Date.now();
-  if (_tokenCache && _tokenCache.expiresAt > now + 60_000) return _tokenCache.token;
+  const cached = _tokenCache.get(scopes);
+  if (cached && cached.expiresAt > now + 60_000) return cached.token;
 
   const clientId     = env.rampClientId();
   const clientSecret = env.rampClientSecret();
@@ -18,14 +32,24 @@ export async function getRampToken(): Promise<string> {
   const res  = await fetch(RAMP_TOKEN_URL, {
     method:  "POST",
     headers: { Authorization: `Basic ${credentials}`, "Content-Type": "application/x-www-form-urlencoded" },
-    body:    new URLSearchParams({ grant_type: "client_credentials", scope: RAMP_SCOPES }),
+    body:    new URLSearchParams({ grant_type: "client_credentials", scope: scopes }),
     cache:   "no-store",
   });
   const data = await res.json();
   if (!data.access_token) throw new Error(`Ramp auth failed: ${data.error_v2?.message ?? "unknown"}`);
 
-  _tokenCache = { token: data.access_token, expiresAt: now + data.expires_in * 1000 };
-  return _tokenCache.token;
+  // Ramp does not refuse a scope the app has not been granted: it issues a
+  // token without it, and the failure only shows up later as a 403 on whatever
+  // was attempted. Checked here for anything beyond the default read set, so a
+  // write fails saying which permission is missing rather than "forbidden".
+  if (scopes !== RAMP_SCOPES) {
+    const granted = new Set(String(data.scope ?? "").split(/\s+/).filter(Boolean));
+    const missing = scopes.split(/\s+/).filter((s) => s && !granted.has(s));
+    if (missing.length > 0) throw new Error(`Ramp auth failed: this app has not been granted ${missing.join(", ")}`);
+  }
+
+  _tokenCache.set(scopes, { token: data.access_token, expiresAt: now + data.expires_in * 1000 });
+  return data.access_token;
 }
 
 /**
@@ -56,6 +80,8 @@ export interface RampTransaction {
   sync_status:                      string | null;  // raw Ramp QB sync_status: NOT_SYNC_READY | SYNC_READY | SYNCED
   qb_synced_at:                     string | null;  // ISO; when Ramp pushed it to QuickBooks (from the API's synced_at)
   gl_account:                       RampGlAccount | null;
+  /** Who chose that account in Ramp (MANUAL, WORKFLOW, …); null when uncoded. See extractGlCodingSource. */
+  gl_coding_source:                 string | null;
   /**
    * On a refund, the id of the card transaction it reverses; null on an
    * ordinary charge. Ramp's own statement of "this credit undoes that charge",
@@ -81,6 +107,11 @@ export interface RampStatement {
 }
 
 export interface RampBillLineItem {
+  /**
+   * Ramp's id for the line. A bill update replaces every line and only keeps a
+   * line's identity when this is sent back, so it has to be remembered.
+   */
+  id:                          string | null;
   amount:                      number;        // USD dollars for this line
   memo:                        string | null;
   accounting_field_selections: unknown[];     // GL coding lives here (per line)
@@ -247,6 +278,40 @@ export function extractGlAccount(txn: any): RampGlAccount | null {
 }
 
 /**
+ * Who chose the GL account extractGlAccount returns, as Ramp reports it on the
+ * same selection: `source.type` is MANUAL when a person picked it and WORKFLOW
+ * when a rule or the API did. Upper-cased and otherwise passed through, since it
+ * is Ramp's vocabulary and Ramp may add to it.
+ *
+ * Null when the object is uncoded and when Ramp gives no source — which is
+ * every bill line and most reimbursements, so null means "Ramp did not say",
+ * never "nobody coded it".
+ *
+ * Walks the selections in the same order as extractGlAccount so the two always
+ * describe the same selection. Kept separate rather than added to RampGlAccount
+ * because that describes the ACCOUNT, and this describes one act of coding.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function extractGlCodingSource(txn: any): string | null {
+  const pools: unknown[] = [];
+  if (Array.isArray(txn?.accounting_field_selections)) pools.push(...txn.accounting_field_selections);
+  for (const li of txn?.line_items ?? []) {
+    if (Array.isArray(li?.accounting_field_selections)) pools.push(...li.accounting_field_selections);
+  }
+
+  for (const raw of pools) {
+    const sel  = raw as Record<string, unknown>;
+    const info = (sel.category_info ?? null) as Record<string, unknown> | null;
+    if (((info?.type ?? sel.type) as string | undefined) !== "GL_ACCOUNT") continue;
+    if (!sel.id && !sel.name && !sel.external_code && !sel.external_id) continue;
+
+    const type = (sel.source as Record<string, unknown> | null | undefined)?.type;
+    return typeof type === "string" && type !== "" ? type.toUpperCase() : null;
+  }
+  return null;
+}
+
+/**
  * Ramp's from_date/to_date want an RFC 3339 datetime, not a bare date — a plain
  * "2026-01-01" is rejected with "Not a valid datetime". Coerce date-only inputs
  * (start → midnight, end → end-of-day) and pass through anything already timed.
@@ -287,7 +352,8 @@ export async function getRampTransactions(from?: string, to?: string): Promise<R
         sync_status:                      t.sync_status ?? null,
         qb_synced_at:                     t.synced_at ?? null,
         gl_account:                       extractGlAccount(t),
-        original_transaction_id:          t.original_transaction_id ?? null,
+        gl_coding_source:                 extractGlCodingSource(t),
+        original_transaction_id:         t.original_transaction_id ?? null,
         card_holder: {
           first_name:      t.card_holder?.first_name      ?? "",
           last_name:       t.card_holder?.last_name       ?? "",
@@ -359,7 +425,8 @@ export async function getRampBills(from?: string, to?: string): Promise<RampBill
         approval_status: typeof b.approval_status === "string" && b.approval_status ? b.approval_status : null,
         remote_id:       b.remote_id ?? null,
         line_items: (b.line_items ?? []).map((li: Record<string, unknown>) => ({
-          amount:                      parseAmount(li.amount),
+          id:                          typeof li.id === "string" && li.id !== "" ? li.id : null,
+          amount:                   parseAmount(li.amount),
           memo:                        (li.memo as string | null) ?? null,
           accounting_field_selections: (li.accounting_field_selections as unknown[]) ?? [],
         })),
@@ -431,6 +498,62 @@ export async function getRampReimbursements(from?: string, to?: string): Promise
         line_items: (r.line_items ?? []).map((li: Record<string, unknown>) => ({
           accounting_field_selections: (li.accounting_field_selections as unknown[]) ?? [],
         })),
+      });
+    }
+    url = data.page?.next ?? null;
+  }
+  return results;
+}
+
+/**
+ * One of the QuickBooks categories Ramp offers when coding spend.
+ *
+ * The same category has TWO ids and Ramp's write endpoints disagree about which
+ * one they want, so both are carried:
+ *   ramp_id     — Ramp's own id. What a card transaction is coded with, and the
+ *                 `id` extractGlAccount reads off a coded transaction.
+ *   external_id — QuickBooks' id. What a bill line is coded with.
+ * `code` is the account number a person recognises (and what matches
+ * chart_of_accounts.account_number). The `field_*` pair identifies the Category
+ * FIELD the account is an option of, which the same endpoints also require.
+ */
+export interface RampGlAccountOption {
+  ramp_id:           string;
+  external_id:       string;
+  code:              string | null;
+  name:              string;
+  classification:    string | null;
+  is_active:         boolean;
+  field_ramp_id:     string | null;
+  field_external_id: string | null;
+}
+
+/** Every GL account Ramp knows from QuickBooks, active or not. Needs `accounting:read`. */
+export async function getRampGlAccounts(): Promise<RampGlAccountOption[]> {
+  const token = await getRampToken();
+  const results: RampGlAccountOption[] = [];
+
+  let url: string | null = `${RAMP_BASE}/accounting/accounts?page_size=100`;
+  while (url) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const data: any = await res.json();
+    if (data?.error_v2) throw new Error(`Ramp GL accounts: ${data.error_v2.message}`);
+    if (!res.ok) throw new Error(`Ramp GL accounts: HTTP ${res.status}`);
+
+    for (const a of data.data ?? []) {
+      // An account with neither id cannot be coded to by any endpoint.
+      if (typeof a.ramp_id !== "string" || !a.ramp_id || typeof a.id !== "string" || !a.id) continue;
+      results.push({
+        ramp_id:           a.ramp_id,
+        external_id:       a.id,
+        code:              typeof a.code === "string" && a.code !== "" ? a.code : null,
+        name:              a.name ?? "",
+        classification:    a.classification ?? null,
+        // Absent is not inactive: only an explicit false retires an account.
+        is_active:         a.is_active !== false,
+        field_ramp_id:     a.gl_account_category_info?.ramp_id ?? null,
+        field_external_id: a.gl_account_category_info?.id ?? null,
       });
     }
     url = data.page?.next ?? null;

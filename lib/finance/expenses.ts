@@ -81,6 +81,19 @@ export interface ExpenseRecord {
   /** Bill rows: Ramp's approval state (PENDING, APPROVED, ...), passed through as sent. */
   ramp_approval_status?:         string | null;
   ramp_original_transaction_id?: string | null;
+  /**
+   * What Ramp's write endpoints need to code this row from here. Optional in
+   * the type because bank lines have neither; the card, bill and reimbursement
+   * adapters each write both explicitly (a value or null).
+   *
+   *   ramp_line_item_id:  bill rows only — Ramp's id for the line, sent back on
+   *                       a bill update so the line keeps its identity.
+   *   ramp_coding_source: who chose the category in Ramp (MANUAL, WORKFLOW, …).
+   *                       Null when uncoded or when Ramp does not say, which is
+   *                       always the case for a bill line.
+   */
+  ramp_line_item_id?:            string | null;
+  ramp_coding_source?:           string | null;
   // The account this expense is coded against in the source system. When the
   // source mirrors the chart of accounts (as Ramp does), this drives auto-map.
   //
