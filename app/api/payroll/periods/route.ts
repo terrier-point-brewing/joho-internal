@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requirePermission, CAP } from "@/lib/auth";
+import { requirePermission, CAP, can } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { apiError } from "@/lib/utils/api";
@@ -10,7 +10,20 @@ import { getPeriodSummaries } from "@/lib/payroll/periodSummary";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  try { await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
+  let session;
+  try { session = await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
+
+  // Below payroll:manage the list is only a period picker: the rollups carry
+  // Gusto and whole-company figures, which are Finance and Admin's alone.
+  if (!can(session.grants, CAP.payrollManage.scope, CAP.payrollManage.level)) {
+    const supabase = await createSupabaseServerClient();
+    const { data, error } = await supabase
+      .from("pay_periods")
+      .select("id, start_date, end_date, due_date, status, locked_at, locked_by, created_at")
+      .order("start_date", { ascending: false });
+    if (error) return apiError(error);
+    return NextResponse.json(data);
+  }
 
   // payroll_period_expense_matches / expense_gl_splits are service-role-only
   // (see 20260709_rls_phase3_tighten_sensitive.sql) — the permission check

@@ -88,6 +88,7 @@ export default function PayrollSettingsPage() {
       receives_tips: emp.receives_tips,
       square_team_member_id: emp.square_team_member_id ?? "",
       gusto_employee_id: emp.gusto_employee_id ?? "",
+      manager_id: emp.manager_id ?? null,
     });
   }
 
@@ -184,6 +185,7 @@ export default function PayrollSettingsPage() {
           phone_number: patch.phone_number || null,
           square_team_member_id: patch.square_team_member_id || null,
           gusto_employee_id: patch.gusto_employee_id || null,
+          manager_id: patch.manager_id || null,
         }),
       }).then(r => r.json()),
     onSuccess: () => {
@@ -479,6 +481,16 @@ export default function PayrollSettingsPage() {
               <label className="block">
                 <span className="block text-xs text-secondary">Gusto Employee ID</span>
                 <input value={editDraft.gusto_employee_id ?? ""} onChange={e => setEditDraft(d => ({ ...d, gusto_employee_id: e.target.value }))} className="inp mt-1 w-full" placeholder="optional" />
+              </label>
+              <label className="block">
+                <span className="block text-xs text-secondary">Reports to</span>
+                <select value={editDraft.manager_id ?? ""} onChange={e => setEditDraft(d => ({ ...d, manager_id: e.target.value || null }))} className="inp mt-1 w-full">
+                  <option value="">Nobody</option>
+                  {(employees ?? []).filter(m => m.active && m.id !== emp.id).map(m => (
+                    <option key={m.id} value={m.id}>{m.first_name} {m.last_name}</option>
+                  ))}
+                </select>
+                <span className="block text-xs text-faint mt-1">Their manager sees this person&apos;s payroll, and nobody else&apos;s.</span>
               </label>
             </div>
             <div className="mb-3">

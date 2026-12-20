@@ -32,6 +32,9 @@ export interface Employee {
   receives_tips: boolean;
   square_team_member_id: string | null;
   gusto_employee_id: string | null;
+  /** The employee this person reports to — drives who sees whose payroll
+   *  (lib/payroll/visibility.ts). */
+  manager_id?: string | null;
   active: boolean;
   created_at: string;
 }
