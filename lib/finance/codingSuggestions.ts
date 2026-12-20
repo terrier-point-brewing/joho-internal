@@ -6,24 +6,28 @@
  * only ever a prefill until a person (or a caller that has decided to trust the
  * strong tier) acts on it.
  *
- * ── The rules, and why these ─────────────────────────────────────────────────
- * Measured against every hand-coded Ramp card line from May to December 2026,
- * replayed in time order (each line predicted only from the lines before it):
+ * ── The rules, and how they did ──────────────────────────────────────────────
+ * Replayed on 2026-12-20 over the 524 Ramp rows coded between May and December
+ * 2026, in date order, each row guessed only from the rows before it and scored
+ * against the account it ended up with:
  *
  *   strong — the vendor has been coded three or more times, always to one
  *            account; or the same vendor AND the same memo have been coded
- *            twice or more, always to one account. About 95% right.
+ *            twice or more, always to one account.
+ *            Cards: offered on 68 of 276, right on all 68.
+ *            Bill lines: offered on 62 of 237, right on 56 (90%).
  *   likely — the same vendor and memo seen once; or the vendor seen once or
- *            twice, always to one account. About 87% right overall.
+ *            twice, always to one account.
+ *            Cards: offered on 63, right on 49 (78%). Bill lines: 42 of 43.
+ *
+ * So about half of all rows get a guess, and a strong guess on a card is the
+ * only kind a caller should act on without a person looking (spendReview's
+ * `isTrusted`). A strong guess on a bill line is still a prefill.
  *
  * A vendor that has gone to more than one account (Amazon, Harris Teeter,
  * Walmart, Lowe's) gets a guess only when the memo matches, because the memo is
- * the one thing that tells its purchases apart. "The vendor's most common
- * account" was right a quarter of the time on those and is deliberately not a
- * rule. Cardholder and merchant category added nothing over the vendor alone.
- *
- * A first-time vendor gets nothing. That is about a third of card lines and no
- * rule reaches them.
+ * the one thing that tells its purchases apart. A first-time vendor gets
+ * nothing; no rule reaches those.
  */
 
 export type SuggestionTier = "strong" | "likely";

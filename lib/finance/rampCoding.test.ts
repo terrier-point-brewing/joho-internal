@@ -56,6 +56,10 @@ describe("pickRampAccount", () => {
     expect(pickRampAccount("6210", [gl(), gl({ ramp_id: "r-2" })])).toEqual({ problem: expect.stringMatching(/2 active categories/) });
   });
 
+  it("says so when the category list has never been synced, rather than blaming the account", () => {
+    expect(pickRampAccount("6210", [])).toEqual({ problem: expect.stringMatching(/not been loaded yet/) });
+  });
+
   it("cannot match an account that has no number", () => {
     expect(pickRampAccount(null, [gl()])).toEqual({ problem: expect.stringMatching(/no account number/) });
     expect(pickRampAccount("  ", [gl()])).toEqual({ problem: expect.stringMatching(/no account number/) });

@@ -104,7 +104,7 @@ export const balanceClose: AlertSource = {
           key: `close-duplicates:${periodEnd}`,
           title: `${plural(dupes, "possible duplicate")} to review before ${month} can close`,
           detail: `The same payment may be on the books twice. Answer each one; "not a duplicate" is an answer.`,
-          href: "/finance/transactions/duplicates",
+          href: "/finance/transactions/review?view=duplicates",
           severity: late ? "danger" : "info",
           when: dueDate,
         });

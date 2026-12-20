@@ -94,6 +94,8 @@ export function pickRampAccount(
 ): { account: RampGlAccountRow } | { problem: string } {
   const number = accountNumber?.trim();
   if (!number) return { problem: "This account has no account number, so it cannot be matched to a Ramp category." };
+  // Nothing synced yet is a different problem from a missing category, and has a different fix.
+  if (rampAccounts.length === 0) return { problem: "Ramp's category list has not been loaded yet. Run a Ramp sync from Expenses, then try again." };
   const matches = rampAccounts.filter((a) => a.is_active && a.code?.trim() === number);
   if (matches.length === 0) return { problem: `Ramp has no active category numbered ${number}. Add the account in QuickBooks and let Ramp pick it up.` };
   if (matches.length > 1) return { problem: `Ramp has ${matches.length} active categories numbered ${number}, so it is not clear which one is meant.` };
