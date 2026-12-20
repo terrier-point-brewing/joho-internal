@@ -16,7 +16,7 @@ import { PeriodSelector } from "@/app/components/payroll/PeriodSelector";
 import { queryKeys } from "@/lib/query-keys";
 import type { PayPeriod } from "@/lib/payroll/types";
 
-const TABS: PayrollTab[] = ["summary", "shifts", "adjustments", "gusto", "gustoUpload"];
+const TABS: PayrollTab[] = ["summary", "shifts", "adjustments", "gusto"];
 
 export default function FinancePayrollPeriodPage() {
   const { periodId } = useParams<{ periodId: string }>();
