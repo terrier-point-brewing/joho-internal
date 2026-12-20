@@ -17,7 +17,7 @@ import "@/lib/tax/parties";
 export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ party: string }> }) {
-  try { await requirePermission(CAP.taxPiiReveal); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.taxCredentialReveal); } catch (res) { return res as Response; }
 
   const { party } = await params;
   try {

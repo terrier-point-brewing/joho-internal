@@ -1,62 +1,58 @@
 "use client";
 
 /**
- * Party-agnostic worksheet chrome: page header (party label / period / due
- * date), a read-only masked filing-identity header, `worksheet.warnings` in
- * a banner, a recompute button, a debounced autosave on every field edit,
- * a totals footer, and the complete panel at `#complete-panel`. Selects the
- * party's worksheet React module via `app/finance/tax/parties/registry.ts`,
- * keyed by the party's `worksheetComponent`.
+ * One filing, start to finish, as four numbered steps on one screen:
  *
- * Once `task.status === "completed"`, the whole worksheet goes read-only:
- * the Recompute button doesn't render, `handleFieldsChange`/`handleRecompute`
- * are no-ops (so no autosave PATCH or recompute POST can fire), and the
- * party worksheet component is rendered with `readOnly` so its manual
- * fields render display-only. `CompletePanel` already handles its own
- * read-only rendering once the task is completed.
+ *   1. Check the figures — computed from source data the moment the task is
+ *      opened, so nobody has to know there is a button for it.
+ *   2. File it — where, with which login, and which box takes which number.
+ *   3. Pay — the exact amount, in the form's own rounding, and how.
+ *   4. Record it — the proof, the amount, the date. This completes the task.
+ *
+ * What each step SAYS comes from the filing's guide (`lib/tax/guides.ts`);
+ * this component only lays the steps out. Steps 2-4 stay shut until step 1 is
+ * sound (figures computed, any warning dealt with), and the completion route
+ * re-checks all of it, so a filing cannot be marked done while incomplete.
+ *
+ * The party's full worksheet — the form replica, with its few manual inputs
+ * (penalty, credits, adjustments) — is still here, behind a disclosure in
+ * step 1: it is the working, not the instructions.
+ *
+ * Once `task.status === "completed"` everything is a read-only record: no
+ * autosave, no recompute (the API refuses both as well), and step 4 shows
+ * what was recorded.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import FinanceNav from "../../FinanceNav";
 import PageHeader from "@/app/components/PageHeader";
 import StickyHeader from "@/app/components/StickyHeader";
 import BackLink from "@/app/components/ui/BackLink";
-import Card from "@/app/components/ui/Card";
+import Badge from "@/app/components/ui/Badge";
 import Banner from "@/app/components/ui/Banner";
 import { queryKeys } from "@/lib/query-keys";
 import { fetchJson } from "@/app/production/hooks/queries";
-import { fmtCents, fmtDateLong } from "@/lib/utils/formatting";
-import type { FieldSpec, TaxTask, WorksheetData } from "@/lib/tax/types";
-import { registrationKindKey, type ResolvedRequiredRegistration } from "@/lib/tax/registrations";
-import { useTaxPartiesQuery, useEntityProfileQuery, useLegalRepresentativeQuery, useBankAccountQuery } from "../hooks/useTaxData";
-import { bankAccountTypeLabel } from "@/lib/tax/bankAccount";
+import { fmtCents, fmtDateLong, fmtDateTime } from "@/lib/utils/formatting";
+import { todayLocalDate } from "@/lib/utils/datetime";
+import type { TaxTask, WorksheetData } from "@/lib/tax/types";
+import type { GuideContext } from "@/lib/tax/filingGuide";
+import { getFilingGuide } from "@/lib/tax/guides";
+import { useTaxPartiesQuery } from "../hooks/useTaxData";
 import { getWorksheetModule } from "../parties/registry";
 import CompletePanel from "./CompletePanel";
+import EntryList from "./EntryList";
+import FilingStep, { HowTo, type FilingStepStatus } from "./FilingStep";
+import { CopyButton, IdentityRows, useFilingIdentity } from "./FilingIdentity";
 import FileUploader from "../FileUploader";
 
 const AUTOSAVE_DEBOUNCE_MS = 800;
 
-function formatEntityAddress(entity: Record<string, string>): string {
-  const street = [entity.address_line1, entity.address_line2].filter(Boolean).join(", ");
-  const cityStateZip = [[entity.city, entity.state].filter(Boolean).join(", "), entity.postal_code]
-    .filter(Boolean)
-    .join(" ");
-  return [street, cityStateZip].filter(Boolean).join(" · ") || "—";
-}
-
-function formatPremisesAddress(entity: Record<string, string>): string {
-  const street = [entity.premises_address_line1, entity.premises_address_line2].filter(Boolean).join(", ");
-  const cityCountyState = [entity.premises_city, entity.premises_county && `${entity.premises_county} County`, entity.premises_state]
-    .filter(Boolean)
-    .join(", ");
-  return [street, [cityCountyState, entity.premises_postal_code].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "—";
-}
-
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-/** One `<dt>/<dd>` pair in the Filing Identity header. `value` is a node so a
- * row can render its own control (see the bank numbers' Unmask). */
-type IdentityRow = { label: string; value: ReactNode };
+/** Whole days from `fromIso` to `toIso` (both YYYY-MM-DD); negative when `toIso` is earlier. */
+function daysBetween(fromIso: string, toIso: string): number {
+  return Math.round((Date.parse(`${toIso}T12:00:00Z`) - Date.parse(`${fromIso}T12:00:00Z`)) / 86_400_000);
+}
 
 async function postJson<T>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -98,14 +94,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   // autosave PATCH, no recompute POST, no editable manual fields.
   const isCompleted = task?.status === "completed";
 
-  const profileQuery = useQuery({
-    queryKey: queryKeys.tax.profile(task?.filing_key ?? ""),
-    queryFn: () => fetchJson<Record<string, string>>(`/api/tax/profiles/${task!.filing_key}`),
-    enabled: !!task?.filing_key,
-  });
-  const entityProfileQuery = useEntityProfileQuery();
-  const representativeQuery = useLegalRepresentativeQuery();
-  const bankAccountQuery = useBankAccountQuery();
+  const identity = useFilingIdentity(task, party);
 
   const [worksheet, setWorksheet] = useState<WorksheetData>({ fields: {} });
   // True while a local edit hasn't been confirmed saved yet — guards the
@@ -129,6 +118,14 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [recomputing, setRecomputing] = useState(false);
   const [recomputeError, setRecomputeError] = useState<string | null>(null);
+  // A manual edit that has not reached the server yet. Step 4 waits on it: the
+  // completion route checks the payment against the SAVED figures.
+  const [pendingSave, setPendingSave] = useState(false);
+  // "I have dealt with the warnings" — reset whenever the figures are
+  // recomputed, because the warnings it answered may no longer be the ones
+  // on screen.
+  const [warningsAcked, setWarningsAcked] = useState(false);
+  const autoRefreshedRef = useRef(false);
 
   useEffect(() => {
     if (task && !dirtyRef.current) {
@@ -164,6 +161,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
 
   function scheduleAutosave(next: WorksheetData) {
     dirtyRef.current = true;
+    setPendingSave(true);
     setSaveState("idle");
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(async () => {
@@ -181,6 +179,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
         }
         qc.setQueryData(queryKeys.tax.task(taskId), saved);
         dirtyRef.current = false;
+        setPendingSave(false);
         setSaveState("saved");
       } catch {
         if (recomputeGenerationRef.current !== issuedGeneration) return;
@@ -210,15 +209,32 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
       // response once it resolves.
       recomputeGenerationRef.current += 1;
       dirtyRef.current = false;
+      setPendingSave(false);
+      setWarningsAcked(false);
       setSaveState("idle");
       setWorksheet(merged);
       await qc.invalidateQueries({ queryKey: queryKeys.tax.task(taskId) });
     } catch (err) {
-      setRecomputeError(err instanceof Error ? err.message : "Recompute failed.");
+      setRecomputeError(err instanceof Error ? err.message : "The figures could not be refreshed.");
     } finally {
       setRecomputing(false);
     }
   }
+
+
+  // Work the figures out as soon as an open task is on screen. A task is
+  // created empty, and figures computed last week go stale without anyone
+  // being told; refreshing on open removes both traps. Once per mount — the
+  // Refresh button covers the rest. Manual entries survive (the party's
+  // `mergeWorksheet` keeps them).
+  const taskIsOpen = task?.status === "open";
+  useEffect(() => {
+    if (!taskIsOpen || autoRefreshedRef.current) return;
+    autoRefreshedRef.current = true;
+    void handleRecompute();
+    // handleRecompute is recreated every render; the ref makes this run once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskIsOpen]);
 
   if (taskQuery.isLoading || partiesQuery.isLoading) {
     return (
@@ -246,9 +262,49 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
     );
   }
 
+  const guide = getFilingGuide(task.filing_key);
   const worksheetModule = party ? getWorksheetModule(party.worksheetComponent) : undefined;
-  const totalDueCents = worksheetModule?.getTotalDueCents(worksheet.fields) ?? null;
   const computedAt = typeof worksheet.meta?.computedAt === "string" ? worksheet.meta.computedAt : undefined;
+  const computed = !!computedAt;
+  const warnings = worksheet.warnings ?? [];
+  const today = todayLocalDate();
+
+  // The guide's figure is the one to pay (it applies the form's rounding); the
+  // worksheet's own total is only a fallback for a filing with no guide.
+  const amountDueCents = !computed
+    ? null
+    : guide
+      ? guide.amountDueCents(worksheet.fields)
+      : (worksheetModule?.getTotalDueCents(worksheet.fields) ?? null);
+  const amountLabel = amountDueCents != null ? fmtCents(amountDueCents) : "—";
+
+  const ctx: GuideContext = {
+    periodStart: task.period_start,
+    periodEnd: task.period_end,
+    dueDate: task.due_date,
+    // On a filed return "today" is the day it was filed, so the record shows
+    // the date that went on the form rather than the day someone looks at it.
+    today: isCompleted ? (task.submitted_on ?? today) : today,
+    identity: identity.values,
+  };
+
+  const figuresSound = computed && !recomputing && !recomputeError && (warnings.length === 0 || warningsAcked);
+  const step1Status: FilingStepStatus = isCompleted
+    ? "done"
+    : recomputing
+      ? "working"
+      : figuresSound
+        ? "done"
+        : "attention";
+  const laterStatus: FilingStepStatus = isCompleted ? "done" : figuresSound ? "todo" : "locked";
+
+  const daysLeft = daysBetween(today, task.due_date);
+  // On a postal filing the saved link is where the PAYMENT is made — the
+  // return itself has no portal — so it belongs to step 3, not step 2.
+  const filePortalUrl = guide?.method === "online" ? party?.filingUrl : null;
+  const payPortal = guide?.pay.portal
+    ? { name: guide.pay.portal.name, url: party?.filingUrl || guide.pay.portal.url }
+    : null;
 
   return (
     <main className="px-4 sm:px-6">
@@ -261,397 +317,249 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
         />
       </StickyHeader>
 
-      <div className="pb-4 sm:pb-8">
-        <IdentityHeader
-          partyKey={task.filing_key}
-          schema={party?.settingsSchema ?? []}
-          values={profileQuery.data}
-          entity={entityProfileQuery.data}
-          representative={representativeQuery.data}
-          bankAccount={bankAccountQuery.data}
-          requiredRegistrations={party?.requiredRegistrations ?? []}
-          isLoading={
-            profileQuery.isLoading || entityProfileQuery.isLoading || representativeQuery.isLoading || bankAccountQuery.isLoading
-          }
-        />
-
-        {worksheet.warnings && worksheet.warnings.length > 0 && (
-          <Banner tone="info" className="mt-4">
-            <ul className="list-disc pl-4 space-y-1">
-              {worksheet.warnings.map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
-            </ul>
+      <div className="mt-4 pb-4 sm:pb-8 flex flex-col gap-4 max-w-5xl">
+        {isCompleted ? (
+          <Banner tone="success">
+            Filed{task.submitted_on ? ` ${fmtDateLong(task.submitted_on)}` : ""}. Nothing more to do — this page is the
+            record of what was sent.
           </Banner>
-        )}
-        {recomputeError && (
-          <Banner tone="danger" className="mt-4">
-            {recomputeError}
-          </Banner>
+        ) : (
+          <div className="flex items-center gap-2 flex-wrap">
+            <Badge tone={daysLeft < 0 ? "danger" : daysLeft <= 7 ? "info" : "neutral"}>
+              {daysLeft < 0
+                ? `Overdue by ${-daysLeft} day${daysLeft === -1 ? "" : "s"}`
+                : daysLeft === 0
+                  ? "Due today"
+                  : `Due in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+            </Badge>
+            <p className="text-sm text-secondary">Work down the four steps. The last one marks this filing done.</p>
+          </div>
         )}
 
-        {!isCompleted && (
-          <div className="flex items-center justify-between mt-4 mb-2">
-            <SaveStatus state={saveState} />
-            <div className="flex items-center gap-3">
-              {/* Where this return actually gets filed (Settings → Tax Filing). Only on an
-                  open task — a completed filing has nothing left to submit. */}
-              {party?.filingUrl && (
-                <a
-                  href={party.filingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs text-accent hover:underline"
-                >
-                  File on portal ↗
-                </a>
-              )}
-              <button className="btn-secondary" onClick={handleRecompute} disabled={recomputing}>
-                {recomputing ? "Recomputing…" : (party?.recomputeLabel ?? "Recompute")}
-              </button>
+        {/* ── 1. Check the figures ─────────────────────────────────────── */}
+        <FilingStep n={1} title="Check the figures" status={step1Status}>
+          <div className="flex items-end justify-between gap-4 flex-wrap">
+            <div>
+              <p className="text-xs text-faint">{isCompleted ? "Amount due on this return" : "Amount due"}</p>
+              <p className="text-2xl font-semibold text-strong tabular-nums">{amountLabel}</p>
+              <p className="text-xs text-faint">
+                {recomputing
+                  ? "Working out the figures from the sales and shipment records…"
+                  : computedAt
+                    ? `Worked out ${fmtDateTime(computedAt)} from the sales and shipment records.`
+                    : "Not worked out yet."}
+              </p>
             </div>
+            {!isCompleted && (
+              <button className="btn-secondary" onClick={handleRecompute} disabled={recomputing}>
+                {recomputing ? "Refreshing…" : "Refresh figures"}
+              </button>
+            )}
           </div>
-        )}
 
-        <Card className={isCompleted ? "mt-4" : undefined}>
-          {worksheetModule ? (
-            <worksheetModule.Worksheet
-              fields={worksheet.fields}
-              computedAt={computedAt}
-              onFieldsChange={handleFieldsChange}
-              readOnly={isCompleted}
-            />
-          ) : (
-            <p className="text-sm text-faint">No worksheet UI registered for &ldquo;{task.filing_key}&rdquo;.</p>
+          {recomputeError && (
+            <Banner tone="danger">
+              The figures could not be refreshed, so this filing is on hold: {recomputeError} Press Refresh figures to
+              try again. If it keeps failing, tell an admin.
+            </Banner>
           )}
-        </Card>
 
-        <div className="flex items-center justify-between mt-4 mb-4 border-t border-line pt-4">
-          <div>
-            <p className="text-xs text-faint uppercase tracking-wide">Total Due</p>
-            <p className="text-lg font-semibold text-strong tabular-nums">
-              {totalDueCents != null ? fmtCents(totalDueCents) : "—"}
+          {warnings.length > 0 && (
+            <Banner tone={isCompleted ? "info" : "danger"}>
+              <p className="font-medium mb-1">
+                {isCompleted ? "This return was filed with these warnings:" : "Don't file yet. The figures came with a warning:"}
+              </p>
+              <ul className="list-disc pl-4 space-y-1">
+                {warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+              {!isCompleted && (
+                <label className="flex items-start gap-2 mt-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={warningsAcked}
+                    onChange={(e) => setWarningsAcked(e.target.checked)}
+                  />
+                  <span>
+                    I have dealt with each of these and the figures are right to file. (Not sure what a warning means?
+                    Stop and ask an admin.)
+                  </span>
+                </label>
+              )}
+            </Banner>
+          )}
+
+          <details className="border-t border-line/60 pt-3">
+            <summary className="text-xs font-medium text-secondary cursor-pointer select-none">
+              {isCompleted
+                ? "See the full worksheet"
+                : "See how this was worked out, or add something unusual (penalty, credit, adjustment)"}
+            </summary>
+            <div className="mt-3">
+              {!isCompleted && (
+                <div className="mb-2">
+                  <SaveStatus state={saveState} />
+                </div>
+              )}
+              {worksheetModule ? (
+                <worksheetModule.Worksheet
+                  fields={worksheet.fields}
+                  computedAt={computedAt}
+                  onFieldsChange={handleFieldsChange}
+                  readOnly={isCompleted}
+                />
+              ) : (
+                <p className="text-sm text-faint">No worksheet is set up for &ldquo;{task.filing_key}&rdquo;.</p>
+              )}
+            </div>
+          </details>
+        </FilingStep>
+
+        {/* ── 2. File it ───────────────────────────────────────────────── */}
+        <FilingStep n={2} title={guide?.method === "mail" ? "Fill in the forms and post them" : "File it"} status={laterStatus}>
+          {!guide ? (
+            <Banner tone="danger">No filing steps are set up for this filing. Tell an admin before going further.</Banner>
+          ) : (
+            <>
+              {!isCompleted && <HowTo steps={guide.fileSteps(ctx)} />}
+
+              {!isCompleted && guide.method === "online" && (
+                filePortalUrl ? (
+                  <div>
+                    <a href={filePortalUrl} target="_blank" rel="noopener noreferrer" className="btn-primary inline-block">
+                      Open {guide.portalName} ↗
+                    </a>
+                  </div>
+                ) : (
+                  <Banner tone="info">
+                    No link is saved for {guide.portalName}. An admin can add it under Settings → Tax Filing.
+                  </Banner>
+                )
+              )}
+
+              {!isCompleted && guide.method === "mail" && (
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Forms to download</p>
+                  <FileUploader
+                    apiBase={`/api/tax/parties/${task.filing_key}/form-files`}
+                    queryKey={queryKeys.tax.formFiles(task.filing_key)}
+                    emptyText="No forms are saved. An admin can upload them under Settings → Tax Filing."
+                    readOnly
+                  />
+                </div>
+              )}
+
+              {!isCompleted && identity.registrations.length > 0 && (
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">
+                    {guide.method === "mail" ? "Account numbers on the forms" : "You'll need these to sign in"}
+                  </p>
+                  <IdentityRows rows={identity.registrations} />
+                </div>
+              )}
+
+              <EntryList groups={guide.entryGroups(worksheet.fields, ctx)} />
+
+              {guide.mail && !isCompleted && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">In the envelope</p>
+                    <ul className="list-disc pl-5 text-sm text-body space-y-0.5">
+                      {guide.mail.enclose.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Post to</p>
+                    <address className="not-italic text-sm text-strong">
+                      {guide.mail.addressLines.map((line) => (
+                        <span key={line} className="block">
+                          {line}
+                        </span>
+                      ))}
+                    </address>
+                    <div className="mt-1">
+                      <CopyButton text={guide.mail.addressLines.join("\n")} />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!isCompleted && (identity.business.length > 0 || identity.representative.length > 0) && (
+                <details className="border-t border-line/60 pt-3">
+                  <summary className="text-xs font-medium text-secondary cursor-pointer select-none">
+                    Business and contact details, if you are asked for them
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-3">
+                    <IdentityRows rows={identity.business} />
+                    <IdentityRows rows={identity.representative} />
+                  </div>
+                </details>
+              )}
+            </>
+          )}
+        </FilingStep>
+
+        {/* ── 3. Pay ───────────────────────────────────────────────────── */}
+        <FilingStep n={3} title="Pay" status={laterStatus}>
+          {isCompleted ? (
+            <p className="text-sm text-body">
+              Paid {task.amount_paid_cents != null ? fmtCents(task.amount_paid_cents) : "—"}
+              {amountDueCents != null && task.amount_paid_cents !== amountDueCents ? ` (${amountLabel} was due)` : ""}.
             </p>
+          ) : amountDueCents === 0 ? (
+            <p className="text-sm text-body">
+              Nothing to pay this period. The return still has to be filed — carry on to step 4 once it is.
+            </p>
+          ) : (
+            guide && (
+              <>
+                <div>
+                  <p className="text-xs text-faint">Pay exactly</p>
+                  <p className="text-2xl font-semibold text-strong tabular-nums flex items-center gap-2">
+                    {amountLabel}
+                    {amountDueCents != null && <CopyButton text={(amountDueCents / 100).toFixed(2)} />}
+                  </p>
+                </div>
+                <HowTo steps={guide.pay.steps(amountLabel, ctx)} />
+                {payPortal && (
+                  <div>
+                    <a href={payPortal.url} target="_blank" rel="noopener noreferrer" className="btn-primary inline-block">
+                      Open {payPortal.name} ↗
+                    </a>
+                  </div>
+                )}
+                {guide.pay.needsBankAccount && identity.bank.length > 0 && (
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Bank account to pay from</p>
+                    <IdentityRows rows={identity.bank} />
+                  </div>
+                )}
+              </>
+            )
+          )}
+        </FilingStep>
+
+        {/* ── 4. Record it ─────────────────────────────────────────────── */}
+        <FilingStep n={4} title="Record it" status={laterStatus}>
+          <div id="complete-panel">
+            <CompletePanel
+              taskId={taskId}
+              task={task}
+              guide={guide}
+              amountDueCents={amountDueCents}
+              computed={computed}
+              warningCount={warnings.length}
+              warningsAcknowledged={warningsAcked}
+              savingFigures={pendingSave}
+            />
           </div>
-        </div>
-
-        {/* The party module's filing-form templates (e.g. a partially
-            prefilled return PDF), managed in Settings → Tax Filing —
-            download-only here: a template is setup, not per-period data.
-            Distinct from CompletePanel's confirmation files, which are
-            proof uploaded at submission. */}
-        <Card className="mb-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-2">Form Files</p>
-          <FileUploader
-            apiBase={`/api/tax/parties/${task.filing_key}/form-files`}
-            queryKey={queryKeys.tax.formFiles(task.filing_key)}
-            emptyText="No form files. Upload templates in Settings → Tax Filing."
-            readOnly
-          />
-        </Card>
-
-        <div id="complete-panel">
-          <CompletePanel taskId={taskId} task={task} />
-        </div>
+        </FilingStep>
       </div>
     </main>
-  );
-}
-
-/**
- * Party-agnostic "who is filing" header shown above every party's
- * worksheet, grouped by what the metadata actually describes rather than as
- * one flat list — each group renders only if it has rows, in this order:
- *  1. Registrations & Permits — `requiredRegistrations` plus any
- *     `settingsSchema` field declaring `identityGroup: "registrations"`
- *     (a filing credential like Wake County's PIN, masked with its own
- *     Unmask control), ordered by `identityOrder`. Registrations are already
- *     fully
- *     resolved server-side by `GET /api/tax/parties` (base + this party's
- *     own requirements, matched by (authority_key, key) — never "first row
- *     for this authority"; e.g. the brewery's ABC wholesaler permit vs. the
- *     taproom's ABC on-premise permit are distinct rows here).
- *  2. Business Identity — `entity` (tax_entity_profile): legal name, trade
- *     name, address, phone, fax. Business-level, shared across every party.
- *  3. Representative — `representative` (tax_legal_representative): Name of
- *     Contact Person, their email and phone (what online renewals ask for),
- *     and State of Domicile (this person's `state`, read directly — never a
- *     separate stored field).
- *  4. Bank Account — `bankAccount` (tax_bank_account): Name of Account,
- *     Account Type, Account Holder, plus a single on-file/not-on-file status
- *     row for the `sensitive` routing/account numbers (never the real
- *     digits — same as the representative's SSN, those are Tax Profile-only).
- *  5. Filing Settings — `schema`/`values` (the party's own `settingsSchema` /
- *     `tax_filing_profiles`): whatever extra identity-ish fields a party
- *     still declares for itself (e.g. NC DOR Sales & Use's Square mapping
- *     fields). Empty for beer excise and Wake County F&B.
- * The representative's `title`, `ssn`, and street address are captured in
- * Tax Profile but intentionally NOT rendered here — the worksheet header
- * only shows what the forms actually ask for.
- */
-function IdentityHeader({
-  partyKey,
-  schema,
-  values,
-  entity,
-  representative,
-  bankAccount,
-  requiredRegistrations,
-  isLoading,
-}: {
-  partyKey: string;
-  schema: FieldSpec[];
-  values?: Record<string, string>;
-  entity?: Record<string, string>;
-  representative?: Record<string, string>;
-  bankAccount?: Record<string, string>;
-  requiredRegistrations: ResolvedRequiredRegistration[];
-  isLoading: boolean;
-}) {
-  if (isLoading) return <p className="text-xs text-faint mt-2">Loading filing identity…</p>;
-
-  // "Registrations & Permits" is one order space shared by the resolved
-  // registrations and any settings field that declares
-  // `identityGroup: "registrations"` (e.g. Wake County's filing PIN, which
-  // sits between the county account number and the ABC permit). Entries
-  // without an `identityOrder` keep their declaration order at the end —
-  // that's how the universal FEIN row stays last.
-  const registrationGroupRows: (IdentityRow & { order: number })[] = [
-    ...requiredRegistrations.map((req) => ({
-      label: req.label,
-      // A `sensitive` registration arrives masked as "present"/"absent" — its
-      // real digits only ever come from the admin-only reveal route.
-      value: req.sensitive ? (
-        <SensitiveValueCell
-          revealEndpoint="/api/tax/registrations/reveal"
-          fieldKey={registrationKindKey(req.authorityKey, req.registrationKey)}
-          onFile={req.number === "present"}
-        />
-      ) : (
-        req.number || "—"
-      ),
-      order: req.identityOrder ?? Number.POSITIVE_INFINITY,
-    })),
-    ...schema
-      .filter((field) => field.identityGroup === "registrations")
-      .map((field) => ({
-        label: field.label,
-        value: field.sensitive ? (
-          <SensitiveValueCell
-            revealEndpoint={`/api/tax/profiles/${partyKey}/reveal`}
-            fieldKey={field.key}
-            onFile={values?.[field.key] === "present"}
-          />
-        ) : (
-          values?.[field.key] || "—"
-        ),
-        order: field.identityOrder ?? Number.POSITIVE_INFINITY,
-      })),
-  ];
-  const registrationRows: IdentityRow[] = registrationGroupRows
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => a.row.order - b.row.order || a.index - b.index)
-    .map(({ row }) => row);
-
-  const businessIdentityRows = entity
-    ? [
-        { label: "Legal Entity Name", value: entity.legal_name || "—" },
-        { label: "Trade Name", value: entity.trade_name || "—" },
-        { label: "Address", value: formatEntityAddress(entity) },
-        { label: "Brewery Premises Address", value: formatPremisesAddress(entity) },
-        { label: "Phone Number", value: entity.contact_phone || "—" },
-        { label: "Fax Number", value: entity.fax_number || "—" },
-      ]
-    : [];
-
-  const representativeRows = representative
-    ? [
-        { label: "Name of Contact Person", value: representative.name || "—" },
-        // Email and phone are here because online filings ask for them (Wake
-        // County's beer & wine renewal, for one) and a filer should not have
-        // to leave the worksheet to find them.
-        { label: "Contact Email", value: representative.email || "—" },
-        { label: "Contact Phone", value: representative.phone || "—" },
-        { label: "State of Domicile", value: representative.state || "—" },
-      ]
-    : [];
-
-  // Routing/account numbers are `sensitive` — this masked query never carries
-  // the real digits, only "present"/"absent" — so the header renders
-  // "On file" by default and fetches the real digits on demand from
-  // `/api/tax/bank-account/reveal` (admin-only, `taxPiiReveal`) via the
-  // Unmask control, mirroring Tax Profile's. A user without the capability
-  // just gets the API's error text; nothing is ever pre-loaded.
-  const bankNumbersOnFile =
-    bankAccount?.routing_number === "present" && bankAccount?.account_number === "present";
-  const bankAccountRows = bankAccount
-    ? [
-        { label: "Name of Account", value: bankAccount.account_name || "—" },
-        { label: "Account Type", value: bankAccountTypeLabel(bankAccount.account_type) },
-        { label: "Account Holder", value: bankAccount.account_holder || "—" },
-        {
-          label: "Routing/Account Number",
-          value: <BankNumbersCell onFile={bankNumbersOnFile} />,
-        },
-      ]
-    : [];
-
-  const schemaRows = schema
-    .filter((field) => field.identityGroup !== "registrations")
-    .map((field) => ({ label: field.label, value: values?.[field.key] || "—" }));
-
-  const groups: { title: string; rows: IdentityRow[] }[] = [
-    { title: "Registrations & Permits", rows: registrationRows },
-    { title: "Business Identity", rows: businessIdentityRows },
-    { title: "Representative", rows: representativeRows },
-    { title: "Bank Account", rows: bankAccountRows },
-    { title: "Filing Settings", rows: schemaRows },
-  ].filter((group) => group.rows.length > 0);
-  if (groups.length === 0) return null;
-
-  // Collapsed by default: the identity is the same every period, and the
-  // worksheet below is what the filer came for.
-  return (
-    <Card className="mt-2" padding="p-3">
-      <details>
-        <summary className="text-xs font-semibold uppercase tracking-wide text-faint cursor-pointer select-none">
-          Filing Identity
-        </summary>
-      <div className="space-y-3 mt-2">
-        {groups.map((group) => (
-          <div key={group.title}>
-            <p className="text-xs font-medium text-secondary mb-1">{group.title}</p>
-            <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 text-sm">
-              {group.rows.map((row) => (
-                <div key={row.label} className="min-w-0">
-                  <dt className="text-xs text-faint">{row.label}</dt>
-                  {/* Plain text still truncates (long addresses); a row that
-                      renders its own control gets the full cell so its button
-                      and revealed value aren't clipped. */}
-                  <dd className={`text-body ${typeof row.value === "string" ? "truncate" : "min-w-0"}`}>
-                    {row.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ))}
-      </div>
-      </details>
-    </Card>
-  );
-}
-
-/**
- * The Filing Identity header's routing/account-number cell.
- *
- * Defaults to the same "On file" / "Not on file" status the masked
- * `GET /api/tax/bank-account` can prove, and never pre-loads the digits.
- * "Unmask" fetches them once from `/api/tax/bank-account/reveal` (admin-only,
- * `taxPiiReveal`) and toggles them in the clear; "Hide" only flips visibility,
- * so re-showing costs no second request. A caller without the capability gets
- * the API's own error text inline — this control never widens who may see the
- * numbers, it just saves a trip to Tax Profile for whoever already may.
- */
-function BankNumbersCell({ onFile }: { onFile: boolean }) {
-  const [revealed, setRevealed] = useState<{ routing_number?: string; account_number?: string } | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleToggle() {
-    if (revealed) {
-      setVisible((v) => !v);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const values = await fetchJson<{ routing_number?: string; account_number?: string }>(
-        "/api/tax/bank-account/reveal",
-      );
-      setRevealed(values);
-      setVisible(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reveal the account numbers.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  if (!onFile) return <span>Not on file</span>;
-
-  return (
-    <div className="flex flex-col gap-0.5">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="truncate tabular-nums">
-          {visible && revealed
-            ? `${revealed.routing_number || "—"} / ${revealed.account_number || "—"}`
-            : "On file"}
-        </span>
-        <button type="button" className="btn-secondary btn-xxs shrink-0" onClick={handleToggle} disabled={loading}>
-          {loading ? "Loading…" : visible ? "Hide" : "Unmask"}
-        </button>
-      </div>
-      {error && <span className="text-xs text-danger">{error}</span>}
-    </div>
-  );
-}
-
-/**
- * Any `sensitive` value rendered in the Filing Identity header — a party
- * settings field (`/api/tax/profiles/[party]/reveal`) or a registration
- * credential like Wake County's gross receipts PIN
- * (`/api/tax/registrations/reveal`). Same contract as `BankNumbersCell`: the
- * masked GET only proves "present"/"absent", so the cell shows "On file" until
- * the user asks, then fetches the real value once from the admin-only
- * (`taxPiiReveal`) reveal route and toggles visibility locally. A caller
- * without the capability just gets the API's error text inline.
- */
-function SensitiveValueCell({
-  revealEndpoint,
-  fieldKey,
-  onFile,
-}: {
-  revealEndpoint: string;
-  fieldKey: string;
-  onFile: boolean;
-}) {
-  const [revealed, setRevealed] = useState<string | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleToggle() {
-    if (revealed != null) {
-      setVisible((v) => !v);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const values = await fetchJson<Record<string, string>>(revealEndpoint);
-      setRevealed(values[fieldKey] ?? "");
-      setVisible(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reveal the value.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  if (!onFile) return <span>Not on file</span>;
-
-  return (
-    <div className="flex flex-col gap-0.5">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="truncate tabular-nums">{visible && revealed != null ? revealed || "—" : "On file"}</span>
-        <button type="button" className="btn-secondary btn-xxs shrink-0" onClick={handleToggle} disabled={loading}>
-          {loading ? "Loading…" : visible ? "Hide" : "Unmask"}
-        </button>
-      </div>
-      {error && <span className="text-xs text-danger">{error}</span>}
-    </div>
   );
 }
 

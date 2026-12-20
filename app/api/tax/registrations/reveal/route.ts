@@ -26,7 +26,7 @@ import "@/lib/tax/parties";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  try { await requirePermission(CAP.taxPiiReveal); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.taxCredentialReveal); } catch (res) { return res as Response; }
 
   try {
     const requirements: RequiredRegistration[] = [

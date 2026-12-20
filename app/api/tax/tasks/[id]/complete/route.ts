@@ -1,14 +1,21 @@
 /**
- * Marks a filing task as submitted/completed — confirmation number, amount
- * paid, submission date, and any notes, plus who completed it (from the
- * session user). Manager+ (same gate as recompute/autosave); admin remains
- * implicitly allowed via `requirePermission`'s level hierarchy.
+ * Records a filing as submitted and paid — the proof (confirmation number or
+ * equivalent), the amount, the date, any note — plus who recorded it.
+ *
+ * This route is the gate, not the screen: it re-runs the same
+ * `completionProblems` the task screen shows and refuses (422) while anything
+ * is still missing, so a filing cannot be marked done by a request the screen
+ * would not have sent. The amount due comes from the filing's guide, the same
+ * function the screen reads.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser, requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { apiError } from "@/lib/utils/api";
-import { completeTask } from "@/lib/tax/tasks";
+import { completeTask, getTask } from "@/lib/tax/tasks";
+import { completionProblems, type CompletionInput } from "@/lib/tax/completeForm";
+import { getFilingGuide } from "@/lib/tax/guides";
+import { todayLocalDate } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
 
@@ -20,15 +27,40 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const session = await getSessionUser();
     if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const body = (await req.json()) as {
-      confirmation_number: string | null;
-      amount_paid_cents: number | null;
-      submitted_on: string | null;
-      notes: string | null;
+    const body = (await req.json()) as Partial<CompletionInput>;
+    const input: CompletionInput = {
+      confirmation_number: typeof body.confirmation_number === "string" ? body.confirmation_number.trim() : null,
+      amount_paid_cents: typeof body.amount_paid_cents === "number" ? body.amount_paid_cents : null,
+      submitted_on: typeof body.submitted_on === "string" ? body.submitted_on : null,
+      notes: typeof body.notes === "string" && body.notes.trim() !== "" ? body.notes.trim() : null,
+      warnings_acknowledged: body.warnings_acknowledged === true,
     };
 
     const sb = createSupabaseAdminClient();
-    const task = await completeTask(sb, id, { ...body, userId: session.user.id });
+    const existing = await getTask(sb, id);
+    if (!existing) return NextResponse.json({ error: "Task not found" }, { status: 404 });
+
+    const guide = getFilingGuide(existing.filing_key);
+    const fields = existing.worksheet?.fields;
+    const problems = completionProblems(input, {
+      isOpen: existing.status === "open",
+      computed: typeof existing.worksheet?.meta?.computedAt === "string",
+      warningCount: existing.worksheet?.warnings?.length ?? 0,
+      amountDueCents: guide && fields ? guide.amountDueCents(fields) : null,
+      today: todayLocalDate(),
+      referenceLabel: guide?.reference.label ?? "Confirmation number",
+    });
+    if (problems.length > 0) {
+      return NextResponse.json({ error: problems.join(" "), problems }, { status: 422 });
+    }
+
+    const task = await completeTask(sb, id, {
+      confirmation_number: input.confirmation_number,
+      amount_paid_cents: input.amount_paid_cents,
+      submitted_on: input.submitted_on,
+      notes: input.notes,
+      userId: session.user.id,
+    });
     return NextResponse.json(task);
   } catch (err) {
     return apiError(err);
