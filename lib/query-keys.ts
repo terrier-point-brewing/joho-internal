@@ -169,6 +169,7 @@ export const queryKeys = {
     all:       () => ["payroll"] as const,
     config:    () => ["payroll", "config"] as const,
     employees: () => ["payroll", "employees"] as const,
+    payRates:  () => ["payroll", "pay-rates"] as const,
     periods:   () => ["payroll", "periods"] as const,
     period:    (id: string) => ["payroll", "periods", id] as const,
     preview:   (id: string) => ["payroll", "preview", id] as const,

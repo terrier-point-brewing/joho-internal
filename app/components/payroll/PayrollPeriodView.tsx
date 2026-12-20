@@ -6,7 +6,6 @@ import { usePayrollPeriod, usePriorPeriodTotals } from "@/lib/hooks/usePayrollPe
 import { fmtCents, fmtUsd } from "@/lib/utils/formatting";
 import { PayrollEntryRow } from "./PayrollEntryRow";
 import { GustoSummaryPanel } from "./GustoSummaryPanel";
-import { GustoUploadPanel } from "./GustoUploadPanel";
 import { ShiftTimeline } from "./ShiftTimeline";
 import { AdjustmentsPanel } from "./AdjustmentsPanel";
 import { queryKeys } from "@/lib/query-keys";
@@ -16,14 +15,13 @@ import { Modal } from "@/app/components/ui/Modal";
 import { usePermissions } from "@/lib/hooks/useUserRole";
 import { CAP } from "@/lib/auth/capabilities"; // NOT "@/lib/auth" — barrel pulls server-only code
 
-export type PayrollTab = "summary" | "shifts" | "adjustments" | "gusto" | "gustoUpload";
+export type PayrollTab = "summary" | "shifts" | "adjustments" | "gusto";
 
 export const PAYROLL_TAB_LABELS: Record<PayrollTab, string> = {
   summary: "Summary",
   shifts: "Shifts",
   adjustments: "Adjustments",
-  gusto: "Gusto Summary",
-  gustoUpload: "Gusto Upload",
+  gusto: "Gusto",
 };
 
 /** Default subtabs for a page that doesn't pass its own list, in order. */
@@ -77,7 +75,7 @@ export function PayrollPeriodView({ periodId, editable, activeTab }: Props) {
   if (!preview) return null;
 
   const {
-    period, config, entries: rawEntries, employees, salaried_employees, tip_buckets,
+    period, config, entries: rawEntries, employees, tip_buckets,
     total_pooled_tips_cents, total_excluded_tips_cents, total_event_tips_cents, total_event_payout_cents,
   } = preview;
   const empById = new Map(employees.map((e) => [e.id, e]));
@@ -210,16 +208,14 @@ export function PayrollPeriodView({ periodId, editable, activeTab }: Props) {
       ) : activeTab === "adjustments" ? (
         <AdjustmentsPanel periodId={periodId} entries={entries} employees={employees} />
       ) : activeTab === "gusto" ? (
+        // Wages only for the taproom check — cash tips never move company
+        // money, so they're excluded from both sides (see GustoUploadPanel).
         <GustoSummaryPanel
+          periodId={periodId}
+          period={period}
+          config={config}
           entries={entries}
           employees={employees}
-          salariedEmployees={salaried_employees}
-        />
-      ) : activeTab === "gustoUpload" ? (
-        // Wages only — cash tips never move company money, so they're excluded
-        // from both sides of the taproom check (see GustoUploadPanel).
-        <GustoUploadPanel
-          periodId={periodId}
           appTaproomWagesCents={taproomBasisCents}
           appStaffNames={entries.flatMap((e) => {
             const emp = empById.get(e.employee_id);

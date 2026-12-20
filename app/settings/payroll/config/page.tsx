@@ -11,6 +11,7 @@ import SettingsHeader from "@/app/settings/SettingsHeader";
 import { queryKeys } from "@/lib/query-keys";
 import type { Employee, PayrollConfig } from "@/lib/payroll/types";
 import WarnIcon from "@/app/components/ui/WarnIcon";
+import { PayRatesSection } from "./PayRatesSection";
 
 type PayPeriodFrequency = "weekly" | "biweekly";
 type TipPoolFrequency = "daily" | "weekly" | "biweekly";
@@ -546,6 +547,7 @@ export default function PayrollSettingsPage() {
           ]}
         />
       </section>
+      <PayRatesSection employees={employees ?? []} />
       </div>
       </div>
       {deactivating && (
