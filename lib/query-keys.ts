@@ -151,6 +151,9 @@ export const queryKeys = {
     itemSales:     (range: string) => ["taproom", "item-sales", range] as const,
     itemSalesLines: (start: string, end: string, item: string) => ["taproom", "item-sales-lines", start, end, item] as const,
     targets:       () => ["taproom", "targets"] as const,
+    // The cash deposit log. Keyed on the window the form is asking Square about.
+    cashDepositsAll: () => ["taproom", "cash-deposits"] as const,
+    cashDeposits:  (from: string, through: string) => ["taproom", "cash-deposits", from, through] as const,
     tapConfig:     () => ["taproom", "tap-config"] as const,
     tapSwaps:      () => ["taproom", "tap-swaps"] as const,
     draftStats:    () => ["taproom", "draft-stats"] as const,

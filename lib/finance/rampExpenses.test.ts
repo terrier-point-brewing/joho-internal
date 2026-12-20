@@ -33,7 +33,7 @@ function bill(over: Partial<RampBill> = {}): RampBill {
     id: "b1", amount: 130.44, currency_code: "USD", vendor_name: "RahrBSG",
     status: "PAID", issued_at: "2026-05-19T00:00:00Z", accounting_date: "2026-05-19T00:00:00Z",
     due_at: "2026-06-18T00:00:00Z", paid_at: "2026-07-08T16:20:00Z", memo: "malt", invoice_number: "INV-1",
-    sync_status: "BILL_SYNCED", remote_id: "qb-bill-9",
+    sync_status: "BILL_SYNCED", approval_status: "APPROVED", remote_id: "qb-bill-9",
     payment_method: "CHECK", payment_transaction_ids: [], payment_sent_on: null,
     line_items: [
       { amount: 100.00, memo: "malt", accounting_field_selections: [glSelection("COGS:Raw Materials", "5110")] },
@@ -165,12 +165,13 @@ describe("refreshBillSettlement", () => {
 
     await refreshBillSettlement(supabase, [
       bill({ id: "b1", status: "PAID", paid_at: "2026-08-07T10:00:00Z" }),
-      bill({ id: "b2", status: "OPEN", paid_at: null }),
+      bill({ id: "b2", status: "OPEN", paid_at: null, approval_status: "PENDING" }),
     ]);
 
     expect(updates.map((u) => u.patch)).toEqual([
-      { state: "PAID", settled_at: "2026-08-07T10:00:00Z", ramp_payment_method: "CHECK", ramp_payment_transaction_ids: null, payment_sent_on: null },
-      { state: "OPEN", settled_at: null, ramp_payment_method: "CHECK", ramp_payment_transaction_ids: null, payment_sent_on: null },
+      { state: "PAID", settled_at: "2026-08-07T10:00:00Z", ramp_payment_method: "CHECK", ramp_payment_transaction_ids: null, payment_sent_on: null, ramp_approval_status: "APPROVED" },
+      // Approval state rides the same refresh, so a bill approved after it was stored stops reading as waiting.
+      { state: "OPEN", settled_at: null, ramp_payment_method: "CHECK", ramp_payment_transaction_ids: null, payment_sent_on: null, ramp_approval_status: "PENDING" },
     ]);
   });
 

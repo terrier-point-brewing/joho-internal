@@ -14,6 +14,7 @@ import BrandStyle from "./components/brand/BrandStyle";
 import BrandFontFace from "./components/brand/BrandFontFace";
 import BrandChrome from "./components/brand/BrandChrome";
 import NavBar from "./components/NavBar";
+import ChecklistDock from "@/app/components/ChecklistDock";
 import Providers from "./providers";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { THEME_COOKIE } from "@/lib/brand/theme";
@@ -126,6 +127,10 @@ export default async function RootLayout({
           <div id="app-pane" className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-11 md:pt-0 short:pt-0 pb-[var(--mobile-nav-space)] md:pb-0">
             {children}
           </div>
+          {/* The owner's checklist, one click away on every screen. */}
+          <Suspense>
+            <ChecklistDock />
+          </Suspense>
         </Providers>
         <SpeedInsights />
         <Analytics />

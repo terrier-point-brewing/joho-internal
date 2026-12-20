@@ -78,6 +78,8 @@ export interface ExpenseRecord {
    * from this when it is set -- see lib/finance/balances/owedAt.ts.
    */
   payment_sent_on?:              string | null;
+  /** Bill rows: Ramp's approval state (PENDING, APPROVED, ...), passed through as sent. */
+  ramp_approval_status?:         string | null;
   ramp_original_transaction_id?: string | null;
   // The account this expense is coded against in the source system. When the
   // source mirrors the chart of accounts (as Ramp does), this drives auto-map.

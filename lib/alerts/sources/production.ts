@@ -6,7 +6,8 @@ import { CAP } from "@/lib/auth/capabilities";
 import { loadPartnerLedger } from "@/lib/production/partnerLedger.server";
 import { commitmentAttention } from "@/lib/production/ledgerAttention";
 import type { AlertItem, AlertSource } from "../types";
-import { agedSeverity, bbl, isoDate, one, plural } from "./helpers";
+import { isPaymentProcessing } from "@/lib/finance/invoiceStatus";
+import { agedSeverity, bbl, dollars, isoDate, one, plural, shortDate } from "./helpers";
 
 // ── Shipments to reconcile ───────────────────────────────────────────────────
 // A taproom sale that charged excise with no cold-storage stock to draw down.
@@ -87,6 +88,41 @@ export const invoicesToIssue: AlertSource = {
       });
     }
     return items;
+  },
+};
+
+// ── Invoices past due ────────────────────────────────────────────────────────
+// Sent, and not paid by the date on them. Deposit invoices are left to the
+// Partner deals group below, which already raises an unpaid deposit against
+// its deal; listing it here as well would be the same debt twice. A payment
+// Square reports as on its way (an ACH in flight) is not chased.
+
+export const invoicesUnpaid: AlertSource = {
+  key: "invoices-unpaid",
+  label: "Invoices past due",
+  section: "production",
+  href: "/production/export?tab=export_invoices",
+  requires: CAP.exportRead,
+  async load(admin, { today }) {
+    const { data, error } = await admin
+      .from("invoices")
+      .select("id, customer_name, invoice_number, total_cents, due_date, status, square_status:raw_data->>square_status")
+      .in("status", ["open", "partial"])
+      .neq("invoice_type", "allocation_deposit")
+      .lt("due_date", today)
+      .order("due_date", { ascending: true });
+    if (error) throw new Error(error.message);
+    type Row = { id: string; customer_name: string | null; invoice_number: string | null; total_cents: number | null; due_date: string; status: string; square_status: string | null };
+    return ((data ?? []) as Row[])
+      .filter((r) => !isPaymentProcessing(r.square_status))
+      .map((r) => ({
+        key: `invoice-unpaid:${r.id}`,
+        title: `${r.customer_name?.trim() || "A customer"} — ${dollars(r.total_cents)} was due ${shortDate(r.due_date)}`,
+        detail: `${r.invoice_number ? `Invoice ${r.invoice_number}` : "Invoice"}${r.status === "partial" ? ", part paid" : ""}. Chase the payment; it clears here on its own once Square shows it paid.`,
+        href: "/production/export?tab=export_invoices",
+        severity: agedSeverity(r.due_date, today, 7),
+        when: r.due_date,
+      }));
   },
 };
 
@@ -264,6 +300,7 @@ export const allocationPlans: AlertSource = {
 export const PRODUCTION_SOURCES: AlertSource[] = [
   phantomShipments,
   invoicesToIssue,
+  invoicesUnpaid,
   partnerRequests,
   exportBayBookings,
   partnerDeals,

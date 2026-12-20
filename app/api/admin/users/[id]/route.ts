@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { isChecklistKey } from "@/lib/alerts/checklists";
 
 export const dynamic = "force-dynamic";
 
@@ -43,8 +44,25 @@ export async function PATCH(
     return NextResponse.json({ id, alert_emails_enabled: body.alert_emails_enabled });
   }
 
+  // Which standing checklists Home leads with for this person. A duty, not a
+  // grant: it changes nothing about what they can open, so it is its own write
+  // and never rides along with a role change.
+  if (Array.isArray(body.checklists)) {
+    if (!body.checklists.every(isChecklistKey)) {
+      return NextResponse.json({ error: "Unknown checklist." }, { status: 400 });
+    }
+    const { data: profile } = await admin.from("profiles").select("role").eq("id", id).maybeSingle();
+    if ((profile as { role?: string } | null)?.role === "partner") {
+      return NextResponse.json({ error: "A partner login cannot own a checklist." }, { status: 400 });
+    }
+    const checklists = Array.from(new Set(body.checklists as string[]));
+    const { error } = await admin.from("profiles").update({ checklists }).eq("id", id);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ id, checklists });
+  }
+
   const { role } = body;
-  if (!role) return NextResponse.json({ error: "role, password, email_confirm or alert_emails_enabled is required" }, { status: 400 });
+  if (!role) return NextResponse.json({ error: "role, password, email_confirm, alert_emails_enabled or checklists is required" }, { status: 400 });
 
   // Role and company move together, in one write: the DB refuses a partner
   // with no company and a staff login with one.

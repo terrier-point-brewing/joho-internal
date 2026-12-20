@@ -100,6 +100,13 @@ export const CAP = {
   // Summary-tab period override (both `payrollManage`).
   payrollDayOverride: { scope: "payroll", level: "operate" },
 
+  // The taproom cash deposit log. Shares the payroll coordinate on purpose:
+  // the people who handle the drawer and the people who check it against the
+  // bank are exactly the people who hold payroll — taproom manager, finance,
+  // admin — and a viewer or brewer should not see cash amounts.
+  cashDepositsRead: { scope: "payroll", level: "read" },
+  cashDepositsRecord: { scope: "payroll", level: "operate" },
+
   businessSettingsManage: { scope: "org.business", level: "manage" },
   usersManage: { scope: "org.users", level: "manage" },
   cronRead: { scope: "org.jobs", level: "read" },

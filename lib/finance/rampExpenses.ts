@@ -90,8 +90,12 @@ export function billPaymentLink(bill: RampBill): {
   ramp_payment_method: string | null;
   ramp_payment_transaction_ids: string[] | null;
   payment_sent_on: string | null;
+  ramp_approval_status: string | null;
 } {
   return {
+    // Not a payment fact, but it travels the same road for the same reason: it
+    // changes after the bill is first stored, so both writers must carry it.
+    ramp_approval_status:         bill.approval_status || null,
     // The day the money left the wallet -- what accounts payable is dated from
     // (lib/finance/balances/owedAt.ts). Written as null too, so a payment Ramp
     // pulls back stops clearing the bill.
