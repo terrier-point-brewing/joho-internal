@@ -214,7 +214,10 @@ export default function PartnersTab({ kind, setKind }: { kind: PartnerKind; setK
 
   const { can } = usePermissions();
   const canPreviewPortal = can(CAP.partnerPortal);
+  // Mirrors the routes: adding a partner or supplier is partners:operate;
+  // editing, deleting and the Square import/link are partners:manage.
   const canManage = can(CAP.partnersManage);
+  const canCreate = can(CAP.partnerCreate);
   async function setExclusive(partner: ContractBrewingPartner, value: boolean) {
     const res = await fetch(`/api/partners/contract-brewing/${partner.id}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ recipes_exclusive: value }),
@@ -318,12 +321,12 @@ export default function PartnersTab({ kind, setKind }: { kind: PartnerKind; setK
     <>
       {/* Action buttons */}
       <div className="flex flex-wrap justify-end gap-2 mb-4">
-        {kind === "contract" && (
+        {kind === "contract" && canManage && (
           <button onClick={openSquareImport} className="btn-secondary">
             ↓ Import from Square
           </button>
         )}
-        <button onClick={openNew} className="btn-primary">+ New {kindLabel}</button>
+        {canCreate && <button onClick={openNew} className="btn-primary">+ New {kindLabel}</button>}
       </div>
 
       {/* Records table */}
@@ -382,6 +385,7 @@ export default function PartnersTab({ kind, setKind }: { kind: PartnerKind; setK
               cell: (p) => {
                 const isContract = kind === "contract";
                 const cp = p as ContractBrewingPartner;
+                if (!canManage) return null;
                 return (
                   <>
                     {isContract && (

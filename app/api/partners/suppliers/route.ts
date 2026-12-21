@@ -16,7 +16,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  try { await requirePermission(CAP.partnersManage); } catch (res) { return res as Response; }
+  // Adding one is `operate`; editing and deleting an existing row stay `manage`.
+  try { await requirePermission(CAP.partnerCreate); } catch (res) { return res as Response; }
 
 
   const supabase = await createSupabaseServerClient();

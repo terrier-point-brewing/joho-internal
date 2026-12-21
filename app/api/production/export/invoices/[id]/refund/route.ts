@@ -28,7 +28,7 @@ const REASONS: RefundReason[] = [
  * server enforces with.
  */
 export async function GET(_req: NextRequest, { params }: RouteParams) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.exportRefund); } catch (res) { return res as Response; }
 
   const supabase = createSupabaseAdminClient();
   const { id } = await params;
@@ -81,7 +81,7 @@ interface RefundBody {
  * modal can never show a total the server would reject.
  */
 export async function POST(req: NextRequest, { params }: RouteParams) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.exportRefund); } catch (res) { return res as Response; }
 
   const supabase = createSupabaseAdminClient();
   const { id } = await params;

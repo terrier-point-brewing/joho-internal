@@ -124,12 +124,16 @@ function InvoiceExpandedPanel({
   invoice,
   onRefresh,
   canOperate,
+  canRefund,
 }: {
   invoice: ExportInvoiceListItem;
   onRefresh: () => void;
   /** production.export:operate — every write here (line items, send, sync,
       credit, cancel) is behind it on the server. */
   canOperate: boolean;
+  /** production.export:manage — crediting a paid invoice gives money back, so
+      it sits one tier above the rest of this panel. */
+  canRefund: boolean;
 }) {
   const { data: mappings = [] } = useExportServiceMappingsQuery();
   const { data: catalog } = useExportSquareCatalogQuery();
@@ -598,7 +602,7 @@ function InvoiceExpandedPanel({
       </div>
 
       {/* Actions */}
-      {canOperate && (isDraft || isPaid || isCancellable || (isSquare && !isPaid)) && (
+      {canOperate && (isDraft || (isPaid && canRefund) || isCancellable || (isSquare && !isPaid)) && (
         <div className={`${panelClass} flex items-center gap-2`}>
           {isDraft && (
             <button
@@ -620,7 +624,7 @@ function InvoiceExpandedPanel({
           )}
           {/* Only a settled invoice can be credited — an unpaid one is edited or
               voided in Square instead, which is what the Draft actions above do. */}
-          {isPaid && (
+          {isPaid && canRefund && (
             <button
               onClick={() => setCreditOpen(true)}
               disabled={actionLoading}
@@ -721,6 +725,7 @@ export default function ExportInvoicesTab({ highlightInvoiceId }: ExportInvoices
   const qc = useQueryClient();
   const { can } = usePermissions();
   const canOperate = can(CAP.exportOperate);
+  const canRefund = can(CAP.exportRefund);
   const { data: invoices = [] } = useQuery({
     queryKey: queryKeys.production.exportInvoices(),
     queryFn: () => fetchJson<ExportInvoiceListItem[]>("/api/production/export/invoices"),
@@ -856,7 +861,7 @@ export default function ExportInvoicesTab({ highlightInvoiceId }: ExportInvoices
           onSort={toggleSort}
           onRowClick={(inv) => setExpandedId(expandedId === inv.id ? null : inv.id)}
           isOpen={(inv) => expandedId === inv.id}
-          drawer={(inv) => <InvoiceExpandedPanel invoice={inv} onRefresh={refresh} canOperate={canOperate} />}
+          drawer={(inv) => <InvoiceExpandedPanel invoice={inv} onRefresh={refresh} canOperate={canOperate} canRefund={canRefund} />}
           cols={[
             { key: "number", header: "Invoice #", role: "label", sortKey: "invoice_number", className: "!text-strong font-mono", cell: (inv) => (inv.invoice_number ? `#${inv.invoice_number}` : "—") },
             { key: "date", header: "Date", sortKey: "invoice_date", className: "text-secondary whitespace-nowrap", cell: (inv) => inv.invoice_date && fmt(inv.invoice_date) },

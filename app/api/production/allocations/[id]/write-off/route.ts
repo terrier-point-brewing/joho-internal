@@ -86,7 +86,7 @@ async function loadAllocationView(
 // The `assessment` in the response carries the tolerance verdict so the caller
 // can surface a warning; the write-off is never blocked on it.
 export async function POST(req: NextRequest, { params }: RouteParams) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.allocationWriteOff); } catch (res) { return res as Response; }
 
   const supabase = await createSupabaseServerClient();
   const { id } = await params;
@@ -133,7 +133,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 // Reopens the allocation (and its commitment) so it is no longer treated as
 // fulfilled. No financial side effect.
 export async function DELETE(_req: NextRequest, { params }: RouteParams) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.allocationWriteOff); } catch (res) { return res as Response; }
 
   const supabase = await createSupabaseServerClient();
   const { id } = await params;
