@@ -48,10 +48,19 @@ export const CAP = {
   exportRead: { scope: "production.export", level: "read" },
   exportOperate: { scope: "production.export", level: "operate" },
   exportManage: { scope: "production.export", level: "manage" },
+  // Money back to a customer, and a loss booked against a commitment. Both sit
+  // one tier above running the bay: shipping, invoicing, cancelling and revising
+  // are how mistakes get fixed day to day; these two give something away.
+  exportRefund: { scope: "production.export", level: "manage" },
+  allocationWriteOff: { scope: "production.export", level: "manage" },
 
   partnersRead: { scope: "production.partners", level: "read" },
   partnersOperate: { scope: "production.partners", level: "operate" },
   partnersManage: { scope: "production.partners", level: "manage" },
+  // Adding a new partner or supplier sits one tier below editing one, the same
+  // split as ingredientMasterCreate: you cannot ship to a company that is not
+  // on the list yet. Editing, deleting and the Square import stay at manage.
+  partnerCreate: { scope: "production.partners", level: "operate" },
   // Approving or declining what a partner asked for through the portal. It
   // creates the commitment (and, for a claim, the allocation), so it is the
   // same authority as doing either by hand — which is what puts it with brewer

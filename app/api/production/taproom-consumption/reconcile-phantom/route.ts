@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requirePermission, CAP } from "@/lib/auth";
+import { requirePermission, requireAnyPermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { reconcilePhantomExport, transformForPhantomExport, PhantomReconcileError } from "@/lib/production/reconcilePhantom";
 import { triggerSquarePush } from "@/lib/production/triggerSquarePush";
@@ -20,14 +20,16 @@ export const dynamic = "force-dynamic";
 // first and the reconcile then runs against the result. The unit counts are
 // re-derived server-side, never read from the body.
 //
-// PERMISSIONS. Reconciling is `taproom.performance: operate`. A transform is
+// PERMISSIONS. Reconciling is `taproom.performance: operate` OR
+// `production.export: operate` — the alert lives on the Export Bay tab, so the
+// people who run the bay can clear it. A transform is
 // `production.export: operate` — the same bar the standalone transform route
 // sets, because it destroys inventory irreversibly. Doing one inside the other
-// must clear BOTH: gating the pair at the reconcile's level alone would hand
+// must clear the export bar too: gating the pair at the reconcile's level alone would hand
 // every taproom operator the destructive capability that was deliberately kept
 // at export level.
 export async function POST(req: NextRequest) {
-  try { await requirePermission(CAP.taproomPerformanceOperate); } catch (res) { return res as Response; }
+  try { await requireAnyPermission(CAP.taproomPerformanceOperate, CAP.exportOperate); } catch (res) { return res as Response; }
 
   let body: { exportTransactionId?: string; variationId?: string; batchId?: string; transformLotId?: string };
   try { body = await req.json(); } catch { return apiError("Invalid JSON body.", 400); }
