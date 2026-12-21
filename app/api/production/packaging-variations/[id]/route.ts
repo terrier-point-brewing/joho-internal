@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { PACKAGING_VARIATION_SELECT, validateFormat, validateBreaksInto, computeTotalVolumeFlOz } from "@/lib/production/packagingVariations";
+import { PACKAGING_VARIATION_SELECT, validateFormat, validateBreaksInto, computeTotalVolumeFlOz, resolveVariationName } from "@/lib/production/packagingVariations";
 
 export const dynamic = "force-dynamic";
 
@@ -11,10 +11,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const supabase = await createSupabaseServerClient();
   const { id } = await params;
   const body = await req.json();
-  const { container_id, format, lid_id, paktech_id, tray_id, label_id, partner_id, name, is_active, breaks_into_variation_id } = body;
+  // `name` is not read from the body — see the note below where it is resolved.
+  const { container_id, format, lid_id, paktech_id, tray_id, label_id, partner_id, is_active, breaks_into_variation_id } = body;
 
-  if (!container_id || !format || !name) {
-    return NextResponse.json({ error: "container_id, format, and name are required" }, { status: 400 });
+  if (!container_id || !format) {
+    return NextResponse.json({ error: "container_id and format are required" }, { status: 400 });
   }
 
   const formatError = validateFormat(format, paktech_id || null, tray_id || null);
@@ -54,6 +55,25 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const total_volume_fl_oz = await computeTotalVolumeFlOz(supabase, {
     container_id, format, tray_id: tray_id || null, paktech_id: paktech_id || null,
   });
+
+  // A name is derived from container + label + format. An edit that leaves all
+  // three alone keeps the name it has: variations created before names were
+  // derived are not silently renamed by an unrelated edit (a lid, a tray). An
+  // edit that changes what the variation IS gets the name that now describes it.
+  const { data: current } = await supabase
+    .from("packaging_variations")
+    .select("name, container_id, label_id, format")
+    .eq("id", id)
+    .maybeSingle();
+  if (!current) return NextResponse.json({ error: "Variation not found" }, { status: 404 });
+  const identityChanged =
+    current.container_id !== container_id ||
+    (current.label_id ?? null) !== (label_id || null) ||
+    current.format !== format;
+  const name = identityChanged
+    ? await resolveVariationName(supabase, { container_id, label_id: label_id || null, format })
+    : current.name;
+  if (!name) return NextResponse.json({ error: "Could not name this variation: its container was not found" }, { status: 400 });
 
   const { data, error } = await supabase
     .from("packaging_variations")

@@ -11,7 +11,7 @@
 // packaging is linked or ignored.
 
 import type { ColumnDef, GridRow } from "@/lib/production/squareMappingGrid";
-import { buildSetupSheet, type SheetItem, type TemplateSlot } from "@/lib/square/catalogTemplate";
+import { buildSetupSheet, templateVariationName, type SheetItem, type TemplateSlot } from "@/lib/square/catalogTemplate";
 
 export interface PendingSlot {
   colKey: string;
@@ -22,6 +22,8 @@ export interface PendingSlot {
   packaging: "draft" | "keg" | "can";
   /** The packaging variation to link; null for draft, which is linked per recipe. */
   variationId: string | null;
+  /** What this packaging's Square variation is called on the sheet; null if the template has no name for it. */
+  templateName: string | null;
   /** True when a confidently matched Square item already exists and only needs confirming. */
   hasMatch: boolean;
   /** That item, when there is one. */
@@ -79,6 +81,7 @@ export function pendingSquareSetup(
           variationName: v.variationName,
           packaging: col.type,
           variationId: col.type === "draft" ? null : v.variationId,
+          templateName: templateVariationName(slotOf(col)),
           hasMatch,
           match: hit
             ? { squareVariationId: hit.squareVariationId, squareItemId: hit.squareItemId, itemName, variationName: variationName || null }

@@ -7,6 +7,8 @@ import { useSquareSetupQuery, invalidateSquareMappings } from "@/app/production/
 import { usePermissions } from "@/lib/hooks/useUserRole";
 import { CAP } from "@/lib/auth/capabilities";
 import type { PendingBeer, PendingSlot } from "@/lib/production/squareSetup";
+import type { CreatePreview } from "@/lib/square/catalogCreate.server";
+import { priceKey } from "@/lib/square/catalogCreate";
 
 const SQUARE_ITEMS_URL = "https://app.squareup.com/dashboard/items/library";
 
@@ -202,6 +204,8 @@ function BeerSetup({
             </div>
           ))}
 
+          {canLink && beer.sheet.length > 0 && <CreateInSquare beer={beer} />}
+
           {toCreate.length > 0 && (
             <p className="text-xs text-secondary">
               Not sold in Square?{" "}
@@ -246,4 +250,141 @@ function linkBody(recipeId: string, slot: PendingSlot): Record<string, unknown> 
   };
   if (slot.variationId) body.variation_id = slot.variationId;
   return body;
+}
+
+/**
+ * "Create in Square": shows exactly what the app would create for this beer,
+ * with the prices to charge, and creates it on approval.
+ *
+ * While the app is not yet allowed to send it (lib/square/createGate.ts) this is
+ * a preview only: the button is replaced by a line saying so.
+ */
+function CreateInSquare({ beer }: { beer: PendingBeer }) {
+  const qc = useQueryClient();
+  const [preview, setPreview] = useState<CreatePreview | null>(null);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<"preview" | "create" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  // One key per approval: pressing twice, or retrying after a timeout, can
+  // never make a second copy of the item.
+  const [attemptKey] = useState(() => crypto.randomUUID());
+
+  function cents(): Record<string, number> | string {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(prices)) {
+      if (v.trim() === "") continue;
+      const n = Math.round(Number(v) * 100);
+      if (!Number.isFinite(n) || n <= 0) return `"${v}" is not a price.`;
+      out[k] = n;
+    }
+    return out;
+  }
+
+  async function call(dryRun: boolean) {
+    const p = cents();
+    if (typeof p === "string") { setError(p); return; }
+    setBusy(dryRun ? "preview" : "create");
+    setError(null);
+    try {
+      const res = await fetch("/api/production/square-setup/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dryRun ? { recipe_id: beer.recipeId, prices: p, dry_run: true } : { recipe_id: beer.recipeId, prices: p, idempotency_key: attemptKey }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((json as { error?: string }).error ?? "Something went wrong");
+      if (dryRun) {
+        setPreview(json as CreatePreview);
+      } else {
+        const r = json as { created: { itemName: string }[]; linked: number; warning?: string };
+        setDone(r.warning ?? `Created ${r.created.map((c) => c.itemName).join(", ")} in Square and linked ${r.linked} here.`);
+        await invalidateSquareMappings(qc);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (done) return <p className="rounded-md border border-success-border/40 bg-success-surface/10 px-3 py-2 text-xs text-strong">{done}</p>;
+
+  if (!preview) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="btn-secondary" disabled={busy !== null} onClick={() => call(true)}>
+          {busy ? "Checking Square…" : "Or let the app create these"}
+        </button>
+        {error && <span className="text-xs text-danger">{error}</span>}
+      </div>
+    );
+  }
+
+  const { plan } = preview;
+  return (
+    <div className="rounded-md border border-accent-border/40 bg-accent-muted/10 px-3 py-2.5">
+      <p className="text-xs font-medium text-strong">What the app would create in Square</p>
+      <p className="mt-0.5 text-xs text-secondary">
+        Set up the same way as the beers already there. Prices start at what most of them charge; change any before you approve.
+      </p>
+
+      {plan.items.map((item) => (
+        <div key={item.packaging} className="mt-2">
+          <p className="text-xs font-semibold text-strong">{item.itemName}</p>
+          <ul className="mt-1 space-y-1">
+            {item.variations.map((v) => {
+              const k = priceKey(item.packaging, v.name);
+              return (
+                <li key={v.name} className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+                  <span className="w-40 text-strong">{v.name}</span>
+                  {v.priceCents == null ? (
+                    <span>No price. Holds the stock.</span>
+                  ) : (
+                    <label className="flex items-center gap-1">
+                      <span>$</span>
+                      <input
+                        inputMode="decimal"
+                        aria-label={`Price for ${item.itemName} ${v.name}`}
+                        className="w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-strong"
+                        value={prices[k] ?? (v.priceCents / 100).toFixed(2)}
+                        onChange={(e) => setPrices((p) => ({ ...p, [k]: e.target.value }))}
+                      />
+                    </label>
+                  )}
+                  {v.takesStockFrom && (
+                    <span className="text-muted">takes {v.takesStockFrom.quantity} from {v.takesStockFrom.name}</span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+
+      {plan.problems.length > 0 && (
+        <ul className="mt-2 list-disc space-y-0.5 pl-4 text-xs text-danger">
+          {plan.problems.map((p) => <li key={p}>{p}</li>)}
+        </ul>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        {preview.canCreate ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy !== null || plan.problems.length > 0 || plan.items.length === 0}
+            onClick={() => call(false)}
+          >
+            {busy === "create" ? "Creating…" : "Create in Square"}
+          </button>
+        ) : (
+          <span className="text-xs text-secondary">
+            Preview only. Creating from the app is switched off until the first trial has been approved, so for now create these in Square by hand.
+          </span>
+        )}
+        {error && <span className="text-xs text-danger">{error}</span>}
+      </div>
+    </div>
+  );
 }

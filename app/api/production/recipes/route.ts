@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getGenericKegVariationIds } from "@/lib/production/packagingVariations";
+import { resolveRecipeNaming } from "@/lib/production/recipeNaming";
 
 export const dynamic = "force-dynamic";
 
@@ -24,13 +25,17 @@ export async function POST(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
 
   const body = await req.json();
-  const { beer_name, style, abv, ibu, partner_id, base_recipe_id, expected_yield_bbl, days_brewhouse, days_fermenter, days_brite, notes, ingredients: lines } = body;
+  const { abv, ibu, partner_id, base_recipe_id, expected_yield_bbl, days_brewhouse, days_fermenter, days_brite, notes, ingredients: lines } = body;
+
+  // Cleaned, and unique ignoring case: every downstream name is built from it.
+  const naming = await resolveRecipeNaming(supabase, { beer_name: body.beer_name, style: body.style });
+  if (!naming.ok) return NextResponse.json({ error: naming.error }, { status: naming.status });
 
   const { data: recipe, error: recipeErr } = await supabase
     .from("recipes")
     .insert({
-      beer_name,
-      style: style || null,
+      beer_name: naming.beer_name,
+      style: naming.style,
       abv: abv ?? null,
       ibu: ibu ?? null,
       partner_id: partner_id || null,

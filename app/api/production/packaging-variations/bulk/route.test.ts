@@ -14,8 +14,9 @@ let insertCounter = 1;
 // Includes one keg-type row so the "non-can container_id" test exercises a real filter,
 // not a stub that returns the same fixture regardless of which id was requested.
 const PACKAGING_ITEMS = [
-  { id: "container-1", type: "can" },
-  { id: "keg-container", type: "keg" },
+  { id: "container-1", type: "can", name: "16oz Blank", volume_fl_oz: 16 },
+  { id: "keg-container", type: "keg", name: "1/2 Keg", volume_fl_oz: 1984 },
+  { id: "label-1", type: "label", name: "Test Beer Label", volume_fl_oz: null },
 ];
 const EXISTING_VARIATIONS = [
   {
@@ -43,7 +44,8 @@ const EXISTING_VARIATIONS = [
 function packagingItemsChain() {
   return {
     select: (cols: string) => {
-      if (cols === "id, type") {
+      // The container lookup and the label-name lookup behind the derived name.
+      if (cols === "id, type, name, volume_fl_oz" || cols === "id, name") {
         return { in: (_field: string, ids: string[]) => Promise.resolve({ data: PACKAGING_ITEMS.filter((c) => ids.includes(c.id)), error: null }) };
       }
       // computeTotalVolumeFlOz's / getUnitsPerPackage's single-row lookups (volume_fl_oz / can_count)
@@ -166,7 +168,16 @@ describe("POST /api/production/packaging-variations/bulk", () => {
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.created).toEqual([]);
-    expect(json.skipped).toEqual([{ name: "Duplicate of existing loose variation", reason: "already exists" }]);
+    // The typed name is discarded: the skip is reported under the derived name.
+    expect(json.skipped).toEqual([{ name: "Test Beer - 16oz Labeled Can", reason: "already exists" }]);
+  });
+
+  it("names the variation from its container, label and format, ignoring any name sent", async () => {
+    const { POST } = await import("./route");
+    const res = await POST(req({ items: [{ ...VALID_4PACK, name: "  whatever   someone typed " }] }));
+    expect(res.status).toBe(201);
+    const inserted = recorded[0].payload as { name: string }[];
+    expect(inserted[0].name).toBe("Test Beer - 16oz Labeled Can 4-Pack");
   });
 
   it("inserts a valid, non-duplicate 4-pack row and returns 201", async () => {
