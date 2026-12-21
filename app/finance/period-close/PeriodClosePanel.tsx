@@ -29,6 +29,7 @@ import { formatBalanceCents } from "@/lib/format";
 import { formatAmountInput, parseAmountInputCents } from "@/lib/finance/manualEntryAmount";
 import { formatPeriodLabel, unassignedCount, type CloseTaskDetail, type CloseTasksResponse } from "../closeTasks";
 import ClosePeriodFooter from "./ClosePeriodFooter";
+import QuickbooksCloseSteps from "./QuickbooksCloseSteps";
 import CloseStep from "./CloseStep";
 import Badge from "@/app/components/ui/Badge";
 import Banner from "@/app/components/ui/Banner";
@@ -434,6 +435,9 @@ export default function PeriodClosePanel({
           fmtMoment={fmtMoment}
           onDone={refresh}
         />
+
+        {/* Steps 7 to 9: the same month, closed in QuickBooks. */}
+        <QuickbooksCloseSteps periodEnd={periodEnd} closedHere={data?.close?.closed ?? false} canManage={canManage} />
       </div>
 
       {skipTarget && (

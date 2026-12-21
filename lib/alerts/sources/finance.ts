@@ -2,6 +2,7 @@
  * Finance alerts: the month-end close, tax filings, the integrations the
  * balance sheet reads from. Each reads what its screen reads.
  */
+import { QUICKBOOKS_UPLOAD_FIRST_DAY, loadUploadedPeriods, quickbooksCloseDue } from "@/lib/finance/quickbooksClose";
 import "@/lib/tax/parties";
 import { CAP } from "@/lib/auth/capabilities";
 import {
@@ -377,6 +378,10 @@ export const rampQuickbooks: AlertSource = {
         .from("expenses")
         .select("ramp_object, qb_sync_status, state, accounting_date")
         .in("qb_sync_status", ["NOT_SYNC_READY", "NOT_SYNCED", "BILL_SYNCED"])
+        // From the first uploaded month on, QuickBooks gets the month as one
+        // journal (lib/finance/quickbooksClose.ts) and Ramp's sync is no longer
+        // the route, so only spending from before then is still Ramp's to send.
+        .lt("accounting_date", QUICKBOOKS_UPLOAD_FIRST_DAY)
         .is("excluded_at", null)
         .order("id", { ascending: true }),
     );
@@ -450,4 +455,34 @@ export const connections: AlertSource = {
   },
 };
 
-export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, rampQuickbooks, balanceClose, taxFilings, connections];
+// ── Month closed here, not yet in QuickBooks ─────────────────────────────────
+// A month closed in the app goes to QuickBooks as one uploaded journal. Until
+// someone records that upload the two sets of books disagree, so the month
+// stays on the list. Asserted by a person: the app has no QuickBooks feed.
+
+export const quickbooksClose: AlertSource = {
+  key: "quickbooks-close",
+  label: "Months to close in QuickBooks",
+  section: "finance",
+  href: "/finance/period-close",
+  requires: CAP.financeStatementsRead,
+  async load(admin, { today }) {
+    const [app, uploaded] = await Promise.all([
+      admin.from("balance_period_closes").select("period_end, action, created_at"),
+      loadUploadedPeriods(admin),
+    ]);
+    if (app.error) throw new Error(app.error.message);
+    type Event = { period_end: string; action: "closed" | "reopened"; created_at: string };
+
+    return quickbooksCloseDue((app.data ?? []) as Event[], uploaded, today).map((periodEnd) => ({
+      key: `quickbooks-close:${periodEnd}`,
+      title: `${formatPeriodLabel(periodEnd)} is closed here but not in QuickBooks`,
+      detail: "Prepare its journal, import it into QuickBooks, then record it. Steps 7 to 9.",
+      href: `/finance/period-close/${periodEnd}`,
+      severity: agedSeverity(periodEnd, today, 45),
+      when: periodEnd,
+    }));
+  },
+};
+
+export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, rampQuickbooks, balanceClose, quickbooksClose, taxFilings, connections];

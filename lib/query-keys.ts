@@ -136,6 +136,7 @@ export const queryKeys = {
     balanceClose: (periodEnd: string) => ["finance", "balance-close", periodEnd] as const,
     /** Which ended months are still open. Shares the balance-close prefix so anything that refreshes a close refreshes this. */
     balanceClosePeriods: () => ["finance", "balance-close", "periods"] as const,
+    quickbooksClose: (periodEnd: string, closedHere: boolean) => ["finance", "quickbooks-close", periodEnd, closedHere] as const,
     // The three per-integration screens these keyed (Ramp Connection, Square
     // Connection, Bank Connections) were folded into Balance Sheet Accounts.
     // Setup now runs inside that screen's own panel and refetches

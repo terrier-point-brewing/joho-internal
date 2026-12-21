@@ -67,9 +67,9 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
       {
         key: "close",
         title: "Reconcile and close the month",
-        summary: "Every balance in, nothing unassigned, the month closed here and in QuickBooks.",
+        summary: "The month closed here, then its journal uploaded to QuickBooks and closed there.",
         external: QUICKBOOKS,
-        sources: ["balance-close"],
+        sources: ["balance-close", "quickbooks-close"],
       },
     ],
   },
