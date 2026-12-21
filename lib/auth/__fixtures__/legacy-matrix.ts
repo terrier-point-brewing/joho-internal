@@ -6,6 +6,8 @@ export interface LegacyRow {
   method: string;
   legacy: UserRole[];
   capability: keyof typeof CAP;
+  /** A second capability the route also accepts (requireAnyPermission). */
+  alsoAccepts?: keyof typeof CAP;
   intentionalChange?: Partial<Record<UserRole, boolean>> & { reason: string };
 }
 
@@ -56,6 +58,22 @@ export interface LegacyRow {
  * inventory; PATCH set volume_bbl without recomputing excise tax), and nothing
  * called either. The row count is therefore 212, not the 213 this file was
  * generated with.
+ * The Export operate/manage split of 2026-12-21 (owner-approved) moved ten rows:
+ *  - the four refund call sites went from exportOperate to exportRefund
+ *    (production.export:manage). Money back to a customer is not a day-to-day
+ *    bay action. At manage every legacy role is back on the legacy default
+ *    (admin only), so their four intentionalChange entries were DROPPED.
+ *  - write-off POST/DELETE went to allocationWriteOff (also export:manage): it
+ *    books a loss, so brewer loses both.
+ *  - dismiss-phantom and reconcile-phantom now also accept exportOperate: the
+ *    alert sits on the Export Bay tab, so brewer gains both.
+ *  - taproom-consumption/sync now also accepts exportOperate. No answer moves
+ *    in ROLE_BUNDLES (brewer already had it; the bundled manager holds export
+ *    at read), so it carries `alsoAccepts` and no intentionalChange.
+ *  - POST partners/contract-brewing and partners/suppliers dropped to
+ *    partnerCreate (production.partners:operate), so brewer gains both.
+ *    Editing, deleting and the Square import stay at partnersManage.
+ * `alsoAccepts` was added to the row shape for the either-of gates.
  */
 export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "admin/cron-runs", method: "GET", legacy: [], capability: "cronRead" },
@@ -130,11 +148,11 @@ export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "manual-entries", method: "DELETE", legacy: [], capability: "targetsEdit" },
   { route: "partners/contract-brewing/[id]", method: "PATCH", legacy: [], capability: "partnersManage" },
   { route: "partners/contract-brewing/[id]", method: "DELETE", legacy: [], capability: "partnersManage" },
-  { route: "partners/contract-brewing", method: "POST", legacy: [], capability: "partnersManage" },
+  { route: "partners/contract-brewing", method: "POST", legacy: [], capability: "partnerCreate", intentionalChange: { brewer: true, reason: "Adding a partner dropped to production.partners:operate (2026-12-21): you cannot ship to a company that is not on the list. Edit and delete stay at manage" } },
   { route: "partners/contract-brewing/square-import", method: "POST", legacy: [], capability: "partnersManage" },
   { route: "partners/suppliers/[id]", method: "PATCH", legacy: [], capability: "partnersManage" },
   { route: "partners/suppliers/[id]", method: "DELETE", legacy: [], capability: "partnersManage" },
-  { route: "partners/suppliers", method: "POST", legacy: [], capability: "partnersManage" },
+  { route: "partners/suppliers", method: "POST", legacy: [], capability: "partnerCreate", intentionalChange: { brewer: true, reason: "Adding a supplier dropped to production.partners:operate (2026-12-21), same split as adding a partner. Edit and delete stay at manage" } },
   { route: "payroll/config", method: "GET", legacy: [], capability: "payrollManage" },
   { route: "payroll/config", method: "PATCH", legacy: [], capability: "payrollManage" },
   { route: "payroll/employees/[id]", method: "PATCH", legacy: [], capability: "payrollManage" },
@@ -159,8 +177,8 @@ export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "production/allocations/[id]/invoice", method: "POST", legacy: ["brewer"], capability: "exportOperate" },
   { route: "production/allocations/[id]", method: "PATCH", legacy: ["brewer"], capability: "exportOperate" },
   { route: "production/allocations/[id]", method: "DELETE", legacy: ["brewer"], capability: "exportOperate" },
-  { route: "production/allocations/[id]/write-off", method: "POST", legacy: ["brewer"], capability: "exportOperate" },
-  { route: "production/allocations/[id]/write-off", method: "DELETE", legacy: ["brewer"], capability: "exportOperate" },
+  { route: "production/allocations/[id]/write-off", method: "POST", legacy: ["brewer"], capability: "allocationWriteOff", intentionalChange: { brewer: false, reason: "Write-off (and undoing one) raised to production.export:manage (2026-12-21): it books a loss against a commitment, which is not a day-to-day bay action" } },
+  { route: "production/allocations/[id]/write-off", method: "DELETE", legacy: ["brewer"], capability: "allocationWriteOff", intentionalChange: { brewer: false, reason: "Write-off (and undoing one) raised to production.export:manage (2026-12-21): it books a loss against a commitment, which is not a day-to-day bay action" } },
   { route: "production/allocations", method: "GET", legacy: ["viewer", "brewer", "manager"], capability: "exportRead", intentionalChange: { viewer: false, reason: "API-only; app/production/layout.tsx already redirects viewers" } },
   { route: "production/allocations", method: "POST", legacy: ["brewer"], capability: "exportOperate" },
   { route: "production/batch-conversions", method: "GET", legacy: ["viewer"], capability: "brewingRead", intentionalChange: { viewer: false, brewer: true, reason: "Two changes on one route. viewer: API-only; app/production/layout.tsx already redirects viewers. brewer: batch-conversions: brewer could POST but not GET — an artifact of [\"viewer\"] not meaning \"viewer and above\"" } },
@@ -200,10 +218,10 @@ export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "production/export/invoices/[id]/line-items", method: "PATCH", legacy: ["brewer"], capability: "exportOperate" },
   { route: "production/export/invoices", method: "GET", legacy: ["viewer", "brewer", "manager"], capability: "exportRead", intentionalChange: { viewer: false, reason: "API-only; app/production/layout.tsx already redirects viewers" } },
   { route: "production/floorplan-settings", method: "PUT", legacy: [], capability: "equipmentManage" },
-  { route: "production/export/invoices/[id]/refund", method: "GET", legacy: [], capability: "exportOperate", intentionalChange: { brewer: true, reason: "New call site, no legacy equivalent — gated with the rest of the export-mutating routes at exportOperate, which brewer holds" } },
-  { route: "production/export/invoices/[id]/refund", method: "POST", legacy: [], capability: "exportOperate", intentionalChange: { brewer: true, reason: "New call site, no legacy equivalent — gated with the rest of the export-mutating routes at exportOperate, which brewer holds" } },
-  { route: "production/export/refunds", method: "GET", legacy: [], capability: "exportOperate", intentionalChange: { brewer: true, reason: "New call site, no legacy equivalent — lives in the same panel as the refund action, so it shares its gate rather than earning a read level of its own" } },
-  { route: "production/export/refunds/[id]/classify", method: "POST", legacy: [], capability: "exportOperate", intentionalChange: { brewer: true, reason: "New call site, no legacy equivalent — gated with the rest of the export-mutating routes at exportOperate, which brewer holds" } },
+  { route: "production/export/invoices/[id]/refund", method: "GET", legacy: [], capability: "exportRefund" },
+  { route: "production/export/invoices/[id]/refund", method: "POST", legacy: [], capability: "exportRefund" },
+  { route: "production/export/refunds", method: "GET", legacy: [], capability: "exportRefund" },
+  { route: "production/export/refunds/[id]/classify", method: "POST", legacy: [], capability: "exportRefund" },
   { route: "production/shipments/[id]", method: "PATCH", legacy: ["brewer"], capability: "exportOperate" },
   { route: "production/ingredients/[id]", method: "PATCH", legacy: ["brewer"], capability: "ingredientMasterEdit", intentionalChange: { brewer: false, reason: "ingredients/packaging PATCH and DELETE — decision 5" } },
   { route: "production/ingredients/[id]", method: "DELETE", legacy: ["brewer"], capability: "ingredientMasterEdit", intentionalChange: { brewer: false, reason: "ingredients/packaging PATCH and DELETE — decision 5" } },
@@ -232,10 +250,10 @@ export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "production/tank-assignments/[id]", method: "PATCH", legacy: ["brewer"], capability: "brewingOperate" },
   { route: "production/tank-assignments", method: "POST", legacy: ["brewer"], capability: "brewingOperate" },
   { route: "production/tank-assignments", method: "PATCH", legacy: [], capability: "tankReassign" },
-  { route: "production/taproom-consumption/dismiss-phantom", method: "POST", legacy: ["manager"], capability: "taproomPerformanceOperate" },
+  { route: "production/taproom-consumption/dismiss-phantom", method: "POST", legacy: ["manager"], capability: "taproomPerformanceOperate", alsoAccepts: "exportOperate", intentionalChange: { brewer: true, reason: "Also accepts production.export:operate (2026-12-21): the phantom alert sits on the Export Bay tab, which brewer runs, and they could see it but not clear it" } },
   { route: "production/taproom-consumption/phantom-alerts", method: "GET", legacy: ["manager"], capability: "taproomPerformanceRead", intentionalChange: { brewer: true, viewer: true, reason: "Read-only reconciliation indicator on a tab brewer already reaches via production.export:operate; at operate every brewer was 403'd and the panel rendered the failure as 'All reconciled'" } },
-  { route: "production/taproom-consumption/reconcile-phantom", method: "POST", legacy: ["manager"], capability: "taproomPerformanceOperate" },
-  { route: "production/taproom-consumption/sync", method: "POST", legacy: ["brewer"], capability: "brewingOperate" },
+  { route: "production/taproom-consumption/reconcile-phantom", method: "POST", legacy: ["manager"], capability: "taproomPerformanceOperate", alsoAccepts: "exportOperate", intentionalChange: { brewer: true, reason: "Also accepts production.export:operate (2026-12-21): the phantom alert sits on the Export Bay tab, which brewer runs, and they could see it but not clear it" } },
+  { route: "production/taproom-consumption/sync", method: "POST", legacy: ["brewer"], capability: "brewingOperate", alsoAccepts: "exportOperate" },
   { route: "production/transfers", method: "POST", legacy: ["brewer"], capability: "brewingOperate" },
   { route: "settings/timezone", method: "PUT", legacy: [], capability: "businessSettingsManage" },
   { route: "taproom/events/[id]", method: "PUT", legacy: ["manager"], capability: "taproomPerformanceOperate" },

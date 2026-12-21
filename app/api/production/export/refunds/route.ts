@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
  * inventory or excise for a human to decide.
  */
 export async function GET(_req: NextRequest) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.exportRefund); } catch (res) { return res as Response; }
 
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase
