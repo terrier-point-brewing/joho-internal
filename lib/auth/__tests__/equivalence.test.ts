@@ -29,34 +29,40 @@ describe("legacy role <-> scoped permission equivalence", () => {
   // intentionalChange rows were dropped (59 -> 55). The five Gusto routes
   // (gusto-report GET/POST, recompute-splits, payroll-department-mappings
   // GET/PUT) were raised to payrollManage on 2026-12-20 — Gusto information is
-  // Finance and Admin only — so manager loses all five (55 -> 60). POST
+  // Finance and Admin only — so manager loses all five (55 -> 60).
+  // The Export operate/manage split of 2026-12-21 moved it 60 -> 62: the four
+  // refund rows went to manage and lost their brewer gain (-4), brewer loses the
+  // two write-off rows (+2), gains the two phantom rows (+2) and gains the two
+  // add-a-partner rows (+2). See the fixture header for each. POST
   // finance/sync-catalog ("Refresh from Square") was lowered to catalogOperate
-  // on 2026-12-21 so brewer and manager can press it without an admin (60 -> 61).
+  // the same day so brewer and manager can press it without an admin (62 -> 63).
   //
   // This count is the whole point of the fixture: a bundle edit that moves any
   // (route, role) answer WITHOUT a recorded reason fails here rather than
   // shipping as silent drift.
-  it("fixture has exactly 216 rows, 61 with an intentional change, every reason non-empty", () => {
+  it("fixture has exactly 216 rows, 63 with an intentional change, every reason non-empty", () => {
     expect(LEGACY_MATRIX).toHaveLength(216);
 
     const changed = LEGACY_MATRIX.filter((row) => row.intentionalChange);
-    expect(changed).toHaveLength(61);
+    expect(changed).toHaveLength(63);
 
     for (const row of changed) {
       expect(row.intentionalChange!.reason.trim().length).toBeGreaterThan(0);
     }
   });
 
-  it("every (route, role) pair matches legacy behaviour, except the 59 documented changes", () => {
+  it("every (route, role) pair matches legacy behaviour, except the documented changes", () => {
     let assertions = 0;
 
     for (const row of LEGACY_MATRIX) {
       for (const role of ROLES) {
         const cap = CAP[row.capability];
         const expected = row.intentionalChange?.[role] ?? legacyRequireRole(role, row.legacy);
+        const also = row.alsoAccepts ? CAP[row.alsoAccepts] : null;
 
         expect(
-          can(ROLE_BUNDLES[role], cap.scope, cap.level),
+          can(ROLE_BUNDLES[role], cap.scope, cap.level) ||
+            (also !== null && can(ROLE_BUNDLES[role], also.scope, also.level)),
           `${row.method} ${row.route} / ${role}`
         ).toBe(expected);
 

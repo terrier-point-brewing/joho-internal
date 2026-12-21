@@ -240,7 +240,7 @@ function PhantomAlertRow({
   onDismiss: () => void;
   resolving: boolean;
   dismissing: boolean;
-  /** taproom.performance:operate — what reconcile-phantom and dismiss-phantom require. */
+  /** taproom.performance:operate OR production.export:operate — what reconcile-phantom and dismiss-phantom accept. */
   canOperate: boolean;
   /** production.export:operate — a transform-backed resolve also breaks stock, and the route re-checks this. */
   canExportOperate: boolean;
@@ -489,13 +489,16 @@ function PhantomAlertsPanel({
 export default function ExportBayTab() {
   const qc = useQueryClient();
   const { can } = usePermissions();
-  // Mirrors the routes: ship / ad-hoc / transform / convert / write-off are
-  // production.export:operate; Sync Taproom and Receive Beer are
-  // production.brewing:operate; phantom resolve/dismiss are
-  // taproom.performance:operate. Readers get the list only.
+  // Mirrors the routes: ship / ad-hoc / transform / convert are
+  // production.export:operate. Sync Taproom and Receive Beer take that OR
+  // production.brewing:operate; phantom resolve/dismiss take it OR
+  // taproom.performance:operate — all three sit on this tab, so whoever runs
+  // the bay can use them. Write-off (and undoing one) books a loss and is
+  // production.export:manage. Readers get the list only.
   const canOperate = can(CAP.exportOperate);
-  const canBrew = can(CAP.brewingOperate);
-  const canPhantomOperate = can(CAP.taproomPerformanceOperate);
+  const canBrew = canOperate || can(CAP.brewingOperate);
+  const canPhantomOperate = canOperate || can(CAP.taproomPerformanceOperate);
+  const canWriteOff = can(CAP.allocationWriteOff);
 
   // isPending, not isLoading: isLoading is `isPending && isFetching`, so a retry
   // React Query has paused reads as false while there is still no data — the
@@ -723,8 +726,8 @@ export default function ExportBayTab() {
     );
   }
 
-  // Each action is gated on the capability its route enforces: Sync/Receive
-  // are brewing writes, Transform/Convert are export writes.
+  // Each action is gated on what its route enforces: Sync/Receive accept a
+  // brewing OR export operator, Transform/Convert are export writes.
   const stockActions = [
     { label: "Sync Taproom", Icon: RefreshCw, run: () => setShowSync(true), allowed: canBrew,
       title: "Reconcile taproom pours from Square into cold-storage draws" },
@@ -1036,7 +1039,7 @@ export default function ExportBayTab() {
                                           <span className="text-xs text-secondary">
                                             Written off{a.written_off_bbl && a.written_off_bbl > 0.001 ? ` · ${a.written_off_bbl.toFixed(2)} BBL` : ""}
                                           </span>
-                                          {canOperate && (
+                                          {canWriteOff && (
                                             <button
                                               type="button"
                                               onClick={() => undoWriteOff(a)}
@@ -1055,7 +1058,7 @@ export default function ExportBayTab() {
                                           <span className="text-xs text-accent">
                                             {`${Math.min(100, (a.exported_bbl / allocDenomBbl(a)!) * 100).toFixed(0)}%`}
                                           </span>
-                                          {canOperate && (
+                                          {canWriteOff && (
                                             <button
                                               type="button"
                                               onClick={() => setWriteOffAlloc(a)}
