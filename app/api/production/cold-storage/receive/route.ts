@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requirePermission, CAP } from "@/lib/auth";
+import { requireAnyPermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { receivePurchasedBeer, isPurchaseTaxStatus } from "@/lib/production/receivePurchasedBeer";
 import { triggerSquarePush } from "@/lib/production/triggerSquarePush";
@@ -29,10 +29,11 @@ interface ReceiveRequest {
 // tax-paid never reaches the excise record — see
 // lib/production/receivePurchasedBeer.ts.
 //
-// Gated on brewingOperate: it is the same act as a packaging transfer landing
-// finished goods in the cold room.
+// Gated on brewingOperate OR exportOperate: it is the same act as a packaging
+// transfer landing finished goods in the cold room, and the button sits on the
+// Export Bay tab, so whoever runs the bay can use it.
 export async function POST(req: NextRequest) {
-  try { await requirePermission(CAP.brewingOperate); } catch (res) { return res as Response; }
+  try { await requireAnyPermission(CAP.brewingOperate, CAP.exportOperate); } catch (res) { return res as Response; }
 
   const supabase = await createSupabaseServerClient();
 

@@ -57,10 +57,13 @@ const EXPECTED: Record<keyof typeof CAP, { scope: ScopeKey; level: Level }> = {
   exportRead: { scope: "production.export", level: "read" },
   exportOperate: { scope: "production.export", level: "operate" },
   exportManage: { scope: "production.export", level: "manage" },
+  exportRefund: { scope: "production.export", level: "manage" },
+  allocationWriteOff: { scope: "production.export", level: "manage" },
 
   partnersRead: { scope: "production.partners", level: "read" },
   partnersOperate: { scope: "production.partners", level: "operate" },
   partnersManage: { scope: "production.partners", level: "manage" },
+  partnerCreate: { scope: "production.partners", level: "operate" },
   partnerRequestsDecide: { scope: "production.partners", level: "operate" },
   partnerPortal: { scope: "partner.portal", level: "read" },
 

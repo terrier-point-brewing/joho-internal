@@ -3,7 +3,7 @@
 export { getSessionUser } from "./session";
 export type { Session } from "./session";
 
-export { requirePermission } from "./guard";
+export { requirePermission, requireAnyPermission } from "./guard";
 export { requirePage, redirectToFirstReachable } from "./requirePage";
 
 export { can, effectiveLevel } from "./resolve";
