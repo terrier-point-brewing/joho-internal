@@ -317,7 +317,7 @@ export default function QuickbooksCloseSteps({
             <>{label} is recorded as uploaded and closed in QuickBooks.</>
           ) : (
             <>
-              After the import, set QuickBooks&apos; closing date to the last day of {label} (gear icon → Account and
+              After the import, set QuickBooks&apos; closing date to the last day of {label}{" "}(gear icon → Account and
               settings → Advanced → Close the books), then record it here. Next month&apos;s journal is worked out
               from what you record, so only record it once the import has gone through.
             </>
