@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
 import {
+  payrollEarnedBy,
+  slicesTotal,
   BALANCING_ACCOUNT_NAME,
   buildCatchUpJournal,
   closedPeriods,
@@ -155,5 +158,78 @@ describe("which months are owed", () => {
     expect(earlierMonthOwed("2027-01-31", here, new Set())).toBeNull();
     expect(previousPeriodEnd("2027-03-31")).toBe("2027-02-28");
     expect(previousPeriodEnd("2027-01-31")).toBe("2026-12-31");
+  });
+
+  describe("wages earned and not yet paid", () => {
+    const coa = [
+      { id: "wages", parentId: null, accountName: "Wages", accountNumber: "6110", accountType: "Expenses", statementSection: null },
+      { id: "tips", parentId: null, accountName: "Undistributed Tips", accountNumber: "2310", accountType: "Other Current Liabilities", statementSection: null },
+    ];
+    const run = (over: Partial<ExpenseRecord>): ExpenseRecord => ({
+      id: "run",
+      chartOfAccountsId: "wages",
+      amountCents: -140000,
+      accountingDate: "2026-11-06",
+      mappingSource: "rule",
+      payrollPeriod: { start: "2026-10-25", end: "2026-11-07" }, // 7 days October, 7 November
+      ...over,
+    });
+
+    it("counts the share of a later-dated pay run that falls by month end", () => {
+      const slices = payrollEarnedBy([run({})], coa, "2026-10-31");
+      expect(slices.byAccount.get("wages")).toBe(-70000);
+      expect(slicesTotal(slices)).toBe(-70000);
+    });
+
+    it("ignores a run already dated by month end, one that began after it, and spending that is not payroll", () => {
+      const slices = payrollEarnedBy(
+        [
+          run({ id: "paid", accountingDate: "2026-10-30", payrollPeriod: { start: "2026-10-11", end: "2026-10-24" } }),
+          run({ id: "next", accountingDate: "2026-11-20", payrollPeriod: { start: "2026-11-08", end: "2026-11-21" } }),
+          run({ id: "bill", payrollPeriod: null }),
+        ],
+        coa,
+        "2026-10-31",
+      );
+      expect(slicesTotal(slices)).toBe(0);
+    });
+
+    it("leaves out a split line that is not a cost, and keeps one with no account", () => {
+      const slices = payrollEarnedBy(
+        [
+          run({
+            chartOfAccountsId: null,
+            mappingSource: "unmapped",
+            splitLines: [
+              { chartOfAccountsId: "wages", amountCents: -100000, splitSource: "payroll_auto" },
+              { chartOfAccountsId: "tips", amountCents: -40000, splitSource: "payroll_auto" },
+            ],
+          }),
+          run({ id: "loose", chartOfAccountsId: null, mappingSource: "unmapped", amountCents: -2000 }),
+        ],
+        coa,
+        "2026-10-31",
+      );
+      expect(slices.byAccount.get("wages")).toBe(-50000);
+      expect(slices.byAccount.has("tips")).toBe(false);
+      expect(slices.unmappedCents).toBe(-1000);
+      expect(slicesTotal(slices)).toBe(-51000);
+    });
+
+    it("books the liability against the cost so the entry ties with no leftover line", () => {
+      const journal = buildCatchUpJournal({
+        periodEnd: "2027-01-31",
+        kind: "month",
+        standing: { byAccount: new Map([["wages", -70000], ["accrued", -70000]]), unmappedCents: 0 },
+        recorded: new Map(),
+        accounts: [
+          { id: "wages", accountName: "Wages", accountNumber: "6110", statementSection: "expenses" },
+          { id: "accrued", accountName: "Payroll Liabilities:Accrued Wages", accountNumber: "2330", statementSection: "liabilities" },
+        ],
+      });
+      expect(journal.balancingCents).toBe(0);
+      expect(journal.lines.find((l) => l.coaId === "accrued")).toMatchObject({ debitCents: 0, creditCents: 70000 });
+      expect(journal.lines.find((l) => l.coaId === "wages")).toMatchObject({ debitCents: 70000, creditCents: 0 });
+    });
   });
 });

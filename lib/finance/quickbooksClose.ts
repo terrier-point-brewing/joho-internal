@@ -33,6 +33,18 @@
 // left over is the app's own balancing difference, and only the CHANGE in it
 // since the last entry. It goes on one named line, never spread or hidden.
 //
+// ── Wages earned and not yet paid ────────────────────────────────────────────
+// The P&L counts a pay run across the days worked, so a run covering late
+// October and paid in November puts most of its cost in October. Nothing on
+// the app's balance sheet holds the other side of that at 31 October: the cash
+// has not left, and retained earnings only counts runs dated by then. Left
+// alone it lands on the leftover line and reverses a month later ($4,604,
+// $5,660 and $6,443 at September to November 2026, traced to the cent).
+//
+// It is a liability, so the entry gives it its own account, Accrued Wages
+// (GL 2330): the cost already in the P&L through the month, from pay runs
+// dated after it. The leftover line is then only the balancing difference.
+//
 // ── What is stored ───────────────────────────────────────────────────────────
 // Every entry is stored line by line when it is prepared, and the file a
 // person downloads is that stored entry, not a recomputation. The P&L under a
@@ -41,6 +53,10 @@
 // then be measured against something QuickBooks never received.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { buildFinancials } from "@/lib/finance/financials/buildFinancials";
+import { aggregateRows } from "@/lib/finance/financials/aggregateRows";
+import type { CoaRecord, ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
+import { fetchCoa, fetchExpenses } from "@/lib/finance/financials/fetchSources";
+import { monthsThroughPeriodEnd } from "@/lib/finance/balances/providers/retainedEarnings";
 import { fetchBalances } from "@/lib/finance/balances/snapshot";
 import { debitCredit } from "@/lib/finance/export/postings";
 import { monthEnd } from "@/lib/finance/manualEntries";
@@ -66,6 +82,12 @@ export const FIRST_BOOK_YEAR = 2026;
 
 /** The QuickBooks account the leftover goes to. Must exist there before the first import. */
 export const BALANCING_ACCOUNT_NAME = "Balancing Difference";
+
+/** Wages and payroll taxes earned by month end and paid after it. Under Payroll Liabilities (2300). */
+export const ACCRUED_WAGES_ACCOUNT_NUMBER = "2330";
+
+/** How far past a month end a pay run that began inside it can be dated. A pay period plus the wait for payday is under a month; this is double that. */
+const PAY_RUN_LOOKAHEAD_DAYS = 62;
 
 const INCOME_STATEMENT_SECTIONS: ReadonlySet<string> = new Set(["revenue", "other_income", "cogs", "expenses", "other_expense", "unmapped"]);
 
@@ -276,7 +298,59 @@ export function earlierMonthOwed(periodEnd: string, closedHere: Set<string>, upl
   return owed[0] ?? null;
 }
 
+/** P&L amounts by account (and those with none), in the app's convention. */
+export interface Slices {
+  byAccount: Map<string, number>;
+  unmappedCents: number;
+}
+
+/**
+ * The P&L cost that falls in months through `periodEnd` from pay runs dated
+ * AFTER it. Runs through the statement's own aggregation, so the split between
+ * months is the one the P&L shows and cannot drift from it.
+ */
+export function payrollEarnedBy(expenses: ExpenseRecord[], coa: CoaRecord[], periodEnd: string): Slices {
+  const out: Slices = { byAccount: new Map(), unmappedCents: 0 };
+  const late = expenses.filter(
+    (e) => e.payrollPeriod && e.accountingDate && e.accountingDate > periodEnd && e.payrollPeriod.start <= periodEnd,
+  );
+  if (late.length === 0) return out;
+
+  const months = monthsThroughPeriodEnd(late.map((e) => e.payrollPeriod?.start), periodEnd);
+  const rows = aggregateRows({ pos: [], invoiceLines: [], expenses: late, bank: [], refunds: [], tipAccruals: [], taxAccruals: [], coa, months });
+  for (const row of rows) {
+    if (!isIncomeStatementSection(row.statementSection)) continue;
+    let cents = 0;
+    for (const m of months) cents += row.amountCentsByMonth[m] ?? 0;
+    if (cents === 0) continue;
+    if (row.coaId) out.byAccount.set(row.coaId, (out.byAccount.get(row.coaId) ?? 0) + cents);
+    else out.unmappedCents += cents;
+  }
+  return out;
+}
+
+export function slicesTotal(slices: Slices): number {
+  let total = slices.unmappedCents;
+  for (const cents of slices.byAccount.values()) total += cents;
+  return total;
+}
+
 // ── loaders ─────────────────────────────────────────────────────────────────
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+async function loadPayrollEarnedBy(admin: AdminClient, periodEnd: string, coa: CoaRecord[]): Promise<Slices> {
+  const from = addDays(periodEnd, 1);
+  const to = addDays(periodEnd, PAY_RUN_LOOKAHEAD_DAYS);
+  const expenses = await fetchExpenses(
+    admin,
+    { startDateStr: from, start: `${from}T00:00:00Z`, endDateStr: to, end: `${addDays(to, 1)}T00:00:00Z` },
+    false,
+  );
+  return payrollEarnedBy(expenses, coa, periodEnd);
+}
 
 async function retainedEarningsAccounts(admin: AdminClient): Promise<Set<string>> {
   const { data, error } = await admin
@@ -297,32 +371,66 @@ export async function loadStanding(admin: AdminClient, periodEnd: string): Promi
 
   // One year at a time: each statement is itself a fan-out of paged reads, and
   // the API layer stalls under a burst.
-  const statements = [];
-  for (const year of years) statements.push(await buildFinancials({ statement: "pl", year }));
-  const [balances, skip] = await Promise.all([fetchBalances(admin, [month]), retainedEarningsAccounts(admin)]);
+  const statements: { year: number; pl: Awaited<ReturnType<typeof buildFinancials>> }[] = [];
+  for (const year of years) statements.push({ year, pl: await buildFinancials({ statement: "pl", year }) });
+  const [balances, skip, coa] = await Promise.all([fetchBalances(admin, [month]), retainedEarningsAccounts(admin), fetchCoa(admin)]);
+  const accounts = statements[statements.length - 1].pl.coaAccounts;
+
+  // Pay runs dated after a cut-off, for the month end itself and for every
+  // year end behind it (see below). Small reads, one at a time.
+  const yearEnds = years.map((y) => `${y}-12-31`).filter((d) => d <= periodEnd);
+  const earnedBy = new Map<string, Slices>();
+  for (const cutoff of new Set([...yearEnds, periodEnd])) earnedBy.set(cutoff, await loadPayrollEarnedBy(admin, cutoff, coa));
 
   const byAccount = new Map<string, number>();
   let unmappedCents = 0;
-  for (const pl of statements) {
+  const add = (coaId: string | null, cents: number) => {
+    if (cents === 0) return;
+    if (coaId) byAccount.set(coaId, (byAccount.get(coaId) ?? 0) + cents);
+    else unmappedCents += cents;
+  };
+
+  for (const { year, pl } of statements) {
+    // The current year's statement is a trailing twelve months and reaches
+    // back into last year. Each month is counted once, from its own year.
+    const own = pl.months.filter((m) => m.startsWith(`${year}-`) && m <= month);
     for (const row of pl.rows) {
       // Only income-statement rows. The same response carries spending coded to
       // balance-sheet accounts (a tax payment against its payable, malt into
       // inventory); those are in the balances below and are no part of net income.
       if (!isIncomeStatementSection(row.statementSection)) continue;
       let cents = 0;
-      for (const m of pl.months) if (m <= month) cents += row.amountCentsByMonth[m] ?? 0;
-      if (cents === 0) continue;
-      if (row.coaId) byAccount.set(row.coaId, (byAccount.get(row.coaId) ?? 0) + cents);
-      else unmappedCents += cents;
+      for (const m of own) cents += row.amountCentsByMonth[m] ?? 0;
+      add(row.coaId, cents);
     }
   }
+  // A finished year's statement stops reading at 31 December, so the December
+  // share of a pay run dated in January is in neither year's own months.
+  // Retained earnings does count it, from January on; so does this.
+  for (const yearEnd of yearEnds) {
+    const slices = earnedBy.get(yearEnd)!;
+    for (const [coaId, cents] of slices.byAccount) add(coaId, cents);
+    add(null, slices.unmappedCents);
+  }
+
+  // The other side of wages counted and not yet paid. Costs are negative here
+  // and so are liabilities, so the figure carries over as it is.
+  const accrued = accounts.find((a) => a.accountNumber === ACCRUED_WAGES_ACCOUNT_NUMBER);
+  if (accrued) {
+    // Set here and nowhere else: if the account is ever given a balance of its
+    // own in the app, that must replace this, not add to it.
+    skip.add(accrued.id);
+    const owed = slicesTotal(earnedBy.get(periodEnd)!);
+    if (owed !== 0) byAccount.set(accrued.id, owed);
+  }
+
   for (const [coaId, byMonth] of balances) {
     if (skip.has(coaId)) continue;
     const cents = byMonth[month] ?? 0;
     if (cents !== 0) byAccount.set(coaId, (byAccount.get(coaId) ?? 0) + cents);
   }
 
-  return { standing: { byAccount, unmappedCents }, accounts: statements[statements.length - 1].coaAccounts };
+  return { standing: { byAccount, unmappedCents }, accounts };
 }
 
 interface JournalRow {
