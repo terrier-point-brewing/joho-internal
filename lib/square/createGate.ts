@@ -16,5 +16,4 @@
 //   3. Flip this, create that one beer, and look at it in the Square Dashboard:
 //      category, taxes, prices, and that selling a pour takes stock from Draft.
 //   4. Re-open the push the way pushGate.ts describes.
-// TRIAL 2026-12-21: open for the one approved trial (Oatmeal Stout draft).
-export const CREATE_IN_SQUARE_ENABLED = true;
+export const CREATE_IN_SQUARE_ENABLED = false;
