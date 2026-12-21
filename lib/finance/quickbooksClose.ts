@@ -80,8 +80,16 @@ export const QUICKBOOKS_UPLOAD_FIRST_DAY = `${QUICKBOOKS_UPLOAD_FIRST_PERIOD.sli
 /** The year the app's books begin; the P&L running total is summed from here. */
 export const FIRST_BOOK_YEAR = 2026;
 
-/** The QuickBooks account the leftover goes to. Must exist there before the first import. */
-export const BALANCING_ACCOUNT_NAME = "Balancing Difference";
+/**
+ * The account the leftover goes to: a suspense account (GL 2900), the usual
+ * name for money held until someone works out where it belongs. It is a real
+ * row in the chart so its name and number come from one place, and it must
+ * exist in QuickBooks under the same name before the first import.
+ */
+export const SUSPENSE_ACCOUNT_NUMBER = "2900";
+
+/** The name used if the chart row is ever missing; the same as the row's own. */
+export const BALANCING_ACCOUNT_NAME = "Suspense";
 
 /** Wages and payroll taxes earned by month end and paid after it. Under Payroll Liabilities (2300). */
 export const ACCRUED_WAGES_ACCOUNT_NUMBER = "2330";
@@ -188,10 +196,12 @@ export function buildCatchUpJournal(input: {
 
   // An account that was recorded before and has since vanished from the
   // standing (its last line remapped away) still needs reversing to zero.
+  const suspense = input.accounts.find((a) => a.accountNumber === SUSPENSE_ACCOUNT_NUMBER);
   const ids = new Set([...input.standing.byAccount.keys(), ...input.recorded.keys()]);
   for (const coaId of ids) {
     const account = byId.get(coaId);
-    if (!account) continue;
+    // Suspense only ever receives the leftover below; it has no standing of its own.
+    if (!account || account.id === suspense?.id) continue;
     const signedCents = (input.standing.byAccount.get(coaId) ?? 0) - (input.recorded.get(coaId) ?? 0);
     if (signedCents === 0) continue;
     lines.push({
@@ -212,8 +222,8 @@ export function buildCatchUpJournal(input: {
   if (balancingCents !== 0) {
     lines.push({
       coaId: null,
-      account: BALANCING_ACCOUNT_NAME,
-      accountNumber: null,
+      account: suspense?.accountName ?? BALANCING_ACCOUNT_NAME,
+      accountNumber: suspense?.accountNumber ?? null,
       kind: "balancing",
       // Recorded on the debit-positive side, like a balance-sheet account.
       signedCents: -balancingCents,

@@ -232,4 +232,19 @@ describe("which months are owed", () => {
       expect(journal.lines.find((l) => l.coaId === "wages")).toMatchObject({ debitCents: 70000, creditCents: 0 });
     });
   });
+
+  it("names the leftover line from the chart's suspense account and never gives that account a line of its own", () => {
+    const journal = buildCatchUpJournal({
+      periodEnd: "2027-01-31",
+      kind: "month",
+      standing: { byAccount: new Map([["wages", -5000], ["suspense", 999]]), unmappedCents: 0 },
+      recorded: new Map(),
+      accounts: [
+        { id: "wages", accountName: "Wages", accountNumber: "6110", statementSection: "expenses" },
+        { id: "suspense", accountName: "Suspense", accountNumber: "2900", statementSection: "liabilities" },
+      ],
+    });
+    expect(journal.lines).toHaveLength(2);
+    expect(journal.lines[1]).toMatchObject({ account: "Suspense", accountNumber: "2900", kind: "balancing", coaId: null, creditCents: 5000 });
+  });
 });

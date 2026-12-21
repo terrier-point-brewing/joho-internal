@@ -144,7 +144,7 @@ export default function QuickbooksCloseSteps({
           <>
             {balancing !== 0 && (
               <p className="rounded border border-accent-border/40 bg-accent-muted/20 px-3 py-2 text-xs text-accent-soft max-w-prose">
-                The entry includes {dollars(Math.abs(balancing))} on an account named “{BALANCING_ACCOUNT_NAME}”. That
+                The entry includes {dollars(Math.abs(balancing))} on an account named “{journal.lines.find((l) => l.kind === "balancing")?.account ?? BALANCING_ACCOUNT_NAME}”. That
                 is the change in the balancing difference (step 5) since the last upload: money the app could not
                 place. The account has to exist in QuickBooks before the import.
               </p>
