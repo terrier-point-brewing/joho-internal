@@ -38,7 +38,7 @@ interface Profile {
 
 // `partner` is an EXTERNAL login (the partner portal) and always carries a
 // company; choosing it reveals the company picker beside the role.
-const ROLES: UserRole[] = ["viewer", "brewer", "manager", "admin", "custom", "partner"];
+const ROLES: UserRole[] = ["viewer", "brewer", "manager", "finance", "admin", "custom", "partner"];
 
 interface PartnerOption { id: string; company_name: string }
 
@@ -49,8 +49,8 @@ interface PartnerOption { id: string; company_name: string }
  * edited through the per-user Grants button instead. The API enforces the same
  * list; this only decides what gets rendered.
  */
-type EditableRole = "viewer" | "brewer" | "manager";
-const EDITABLE_ROLES: EditableRole[] = ["viewer", "brewer", "manager"];
+type EditableRole = "viewer" | "brewer" | "manager" | "finance";
+const EDITABLE_ROLES: EditableRole[] = ["viewer", "brewer", "manager", "finance"];
 
 const QUERY_KEY = ["admin", "users"] as const;
 
