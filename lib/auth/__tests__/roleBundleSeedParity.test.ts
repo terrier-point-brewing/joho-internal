@@ -16,9 +16,11 @@ import type { ScopeGrants } from "../resolve";
  * This parses the seed straight out of the migration rather than duplicating it.
  */
 const MIGRATION = join(process.cwd(), "supabase/migrations/20260826_role_permission_grants.sql");
+// The finance role arrived later, with its own seed.
+const FINANCE_MIGRATION = join(process.cwd(), "supabase/migrations/20270104100000_finance_role.sql");
 
-function seedFromMigration(): Record<string, ScopeGrants> {
-  const sql = readFileSync(MIGRATION, "utf8");
+function seedFromMigration(path = MIGRATION): Record<string, ScopeGrants> {
+  const sql = readFileSync(path, "utf8");
   const start = sql.indexOf("insert into role_permission_grants");
   expect(start, "seed INSERT not found — did the migration get renamed?").toBeGreaterThan(-1);
   const block = sql.slice(start, sql.indexOf("on conflict", start));
@@ -47,6 +49,10 @@ describe("role bundle seed parity", () => {
       expect(seeded[role]).toEqual(ROLE_BUNDLES[role]);
     },
   );
+
+  it("the finance seed matches ROLE_BUNDLES exactly", () => {
+    expect(seedFromMigration(FINANCE_MIGRATION)).toEqual({ finance: ROLE_BUNDLES.finance });
+  });
 
   it("does not seed `custom` — those users resolve from user_permission_grants", () => {
     expect(seeded.custom).toBeUndefined();

@@ -24,7 +24,7 @@ import { MARKETING_TABS } from "@/app/marketing/nav-config";
 import { SETTINGS_GROUPS } from "@/app/settings/nav-config";
 
 const ROLE_LABELS: Record<string, string> = {
-  viewer: "Viewer", brewer: "Brewer", manager: "Manager", admin: "Admin",
+  viewer: "Viewer", brewer: "Brewer", manager: "Manager", finance: "Finance", admin: "Admin",
 };
 
 const STORAGE_KEY = "tpb-sidebar-collapsed";

@@ -15,14 +15,14 @@ const VALID_KEYS = new Set<string>([
 const VALID_LEVELS = new Set(Object.keys(RANK));
 
 /**
- * Only the three subordinate presets are editable.
+ * Only the four subordinate presets are editable.
  *
  * `admin` is immutable because it is the recovery path: an admin who removes
  * ROOT from their own bundle locks every admin out of the app with no way back
  * except raw SQL. `custom` is per-user by definition — its grants live in
  * user_permission_grants and are edited through the per-user matrix.
  */
-const EDITABLE_ROLES = new Set(["viewer", "brewer", "manager"]);
+const EDITABLE_ROLES = new Set(["viewer", "brewer", "manager", "finance"]);
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ role: string }> }) {
   try {
