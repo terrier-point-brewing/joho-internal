@@ -16,7 +16,7 @@ import { recomputePeriodExpenseSplits } from "@/lib/finance/payrollMatching";
 export const dynamic = "force-dynamic";
 
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ periodId: string }> }) {
-  try { await requirePermission(CAP.payrollOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.payrollManage); } catch (res) { return res as Response; }
 
   const { periodId } = await params;
   try {

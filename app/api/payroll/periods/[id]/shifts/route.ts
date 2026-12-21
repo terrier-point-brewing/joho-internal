@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { loadVisibleEmployeeIds } from "@/lib/payroll/visibility";
 import { apiError } from "@/lib/utils/api";
 import {
   fetchDayGridInputs, computeDailyGrid, snapshotPoolVariance, exclusionDrift,
@@ -17,7 +18,8 @@ export async function GET(
 ) {
   // payrollRead, not payrollManage: the Taproom payroll page gates at
   // payrollRead, so an admin-only gate here 403s managers on a visible tab.
-  try { await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
+  let session;
+  try { session = await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
 
   const supabase = await createSupabaseServerClient();
   const { id } = await params;
@@ -34,6 +36,10 @@ export async function GET(
   ]);
 
   if (pErr || !period) return apiError("Period not found", 404);
+
+  let visible: Set<string> | null;
+  try { visible = await loadVisibleEmployeeIds(session, supabase); }
+  catch (err) { return apiError(err); }
 
   const [{ data: overrideRows, error: ovErr }, { data: exclusionRows, error: xErr }] = await Promise.all([
     supabase
@@ -147,7 +153,11 @@ export async function GET(
       source_tips_cents: isTipped ? pick(baseline.cardTipsByDate, sq) : null,
       source_cash_tips_cents: isTipped ? pick(baseline.cashByDate, sq) : null,
     };
-  }).sort((a, b) => b.total_hours - a.total_hours);
+  })
+    // Below payroll:manage: direct reports only. Filtered after the grid is
+    // built, because the pool shares depend on everyone's hours.
+    .filter(r => !visible || visible.has(r.employee_id))
+    .sort((a, b) => b.total_hours - a.total_hours);
 
   // A locked period's snapshot is frozen, but the pool behind it is not: a
   // refund that syncs later is netted onto its original payment's day, so the

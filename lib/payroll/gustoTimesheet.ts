@@ -1,161 +1,137 @@
 /**
- * Fills Gusto's "timesheet" CSV template (Run payroll → upload hours) from the
- * app's payroll figures.
- *
- * The controller downloads the template from Gusto, drops it on the Gusto
- * Summary tab, and gets the same file back with the app's numbers written in.
- * The template is the roster: it carries every employee Gusto will pay, their
- * `worker_code`, and — for salaried staff — the standing hours Gusto prefills.
- * So the app stores no worker codes, no standard hours and no pay rates; it
- * only writes the four things it computes (hours, bonus, paycheck tips,
- * reported cash tips) onto the rows it has an entry for.
+ * Builds Gusto's "timesheet" CSV (Run payroll → upload hours) straight from
+ * the app — no template download. The column set and order are Gusto's own,
+ * taken from its template; Gusto keys each row on `worker_code`.
  *
  * Rules:
- *  - Every column and every row of the template is passed through verbatim
- *    unless named below. Unknown columns survive; row order is Gusto's.
- *  - A row whose template `regular_hours` is already > 0 has a standing Gusto
- *    default (salaried). Its hours are KEPT — the app's shift hours never
- *    replace them — but tips and bonus are still written.
- *  - Money cells are left blank rather than "0.00", matching the template.
- *  - An app entry with anything to pay that has no template row is reported,
- *    never silently dropped.
+ *  - One row per active employee, by last name then first name (Gusto's order).
+ *  - Salaried staff carry standing hours (standard weekly hours × weeks in the
+ *    pay period). Those are written as-is; shift hours the app tracked for the
+ *    same person are NOT added on top, and are reported so the reader knows.
+ *  - Everyone else gets the app's hours for the period (0 with no shifts).
+ *  - Bonus, paycheck tips and reported cash tips come from the app's entry.
+ *    Money cells are left blank rather than "0.00", as Gusto's template does.
+ *  - A row with no worker code can't be matched by Gusto, so the file is not
+ *    complete until every row has one — `missingWorkerCode` lists them.
  */
 
-const REQUIRED_COLUMNS = [
+export const TIMESHEET_HEADER = [
   "last_name",
   "first_name",
+  "title",
+  "worker_code",
   "regular_hours",
+  "overtime_hours",
+  "double_overtime_hours",
+  "missed_break_hours",
   "bonus",
+  "commission",
   "paycheck_tips",
   "cash_tips",
+  "correction_payment",
+  "reimbursement",
+  "personal_note",
 ] as const;
 
-export interface TimesheetTemplate {
-  header: string[];
-  rows: string[][];
+export interface TimesheetEmployee {
+  id: string;
+  firstName: string;
+  lastName: string;
+  jobTitle: string;
+  workerCode: string | null;
+  /** Standing hours per week (salaried staff); null = paid on tracked hours. */
+  standardWeeklyHours: number | null;
 }
 
 /** The app's figures for one employee, already adjusted (effective_*). */
 export interface TimesheetAppEntry {
-  firstName: string;
-  lastName: string;
+  employeeId: string;
   hours: number;
   bonusCents: number;
   paycheckTipsCents: number;
   reportedCashTipsCents: number;
 }
 
-export type TimesheetRowSource =
-  /** Hours and money written from the app. */
-  | "app"
-  /** Gusto's standing hours kept; any tips/bonus still written from the app. */
-  | "gusto_default"
-  /** No app entry — row passed through untouched. */
-  | "untouched";
-
-export interface FilledTimesheetRow {
-  cells: string[];
-  source: TimesheetRowSource;
-  /** Shift hours the app has for a row whose Gusto default was kept (> 0 only). */
+export interface TimesheetRow {
+  employeeId: string;
+  firstName: string;
+  lastName: string;
+  title: string;
+  workerCode: string | null;
+  regularHours: number;
+  /** "standard" = standing hours; "app" = hours the app tracked. */
+  hoursSource: "standard" | "app";
+  /** Shift hours the app tracked for someone on standing hours (> 0 only). */
   appHoursNotWritten: number | null;
+  bonusCents: number;
+  paycheckTipsCents: number;
+  reportedCashTipsCents: number;
 }
 
-export interface FilledTimesheet {
-  header: string[];
-  rows: FilledTimesheetRow[];
-  /** App entries with hours or money that matched no template row. */
-  missingFromTemplate: TimesheetAppEntry[];
+export interface BuiltTimesheet {
+  rows: TimesheetRow[];
+  missingWorkerCode: TimesheetRow[];
   csv: string;
 }
 
-function parseCsvRows(text: string): string[][] {
-  const src = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let quoted = false;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') { field += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else field += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ",") { row.push(field); field = ""; }
-    else if (ch === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
-    else field += ch;
-  }
-  if (field !== "" || row.length > 0) { row.push(field); rows.push(row); }
-  return rows.filter((r) => r.some((c) => c.trim() !== ""));
-}
+const WEEKS_PER_PERIOD = { weekly: 1, biweekly: 2 } as const;
 
 function csvCell(value: string): string {
   return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-const nameKey = (first: string, last: string) =>
-  `${last.trim().toLowerCase()}|${first.trim().toLowerCase()}`;
-
-/** Parses the template; throws with a plain-language message if it isn't one. */
-export function parseTimesheetTemplate(csvText: string): TimesheetTemplate {
-  const all = parseCsvRows(csvText);
-  if (all.length === 0) throw new Error("The file is empty.");
-  const header = all[0].map((h) => h.trim());
-  const missing = REQUIRED_COLUMNS.filter((c) => !header.includes(c));
-  if (missing.length > 0) {
-    throw new Error(
-      `This doesn't look like Gusto's timesheet template — missing column${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.`,
-    );
-  }
-  // Pad short rows so every row has a cell for every column.
-  const rows = all.slice(1).map((r) => header.map((_, i) => r[i] ?? ""));
-  if (rows.length === 0) throw new Error("The template has no employees in it.");
-  return { header, rows };
-}
-
 const money = (cents: number) => (cents > 0 ? (cents / 100).toFixed(2) : "");
 
-export function fillTimesheet(
-  template: TimesheetTemplate,
+export function buildTimesheet(
+  employees: TimesheetEmployee[],
   entries: TimesheetAppEntry[],
-): FilledTimesheet {
-  const col = (name: string) => template.header.indexOf(name);
-  const iLast = col("last_name"), iFirst = col("first_name"), iHours = col("regular_hours");
-  const iBonus = col("bonus"), iPTips = col("paycheck_tips"), iCTips = col("cash_tips");
+  frequency: "weekly" | "biweekly",
+): BuiltTimesheet {
+  const entryById = new Map(entries.map((e) => [e.employeeId, e]));
 
-  const byName = new Map(entries.map((e) => [nameKey(e.firstName, e.lastName), e]));
-  const matched = new Set<string>();
+  const rows: TimesheetRow[] = [...employees]
+    .sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName))
+    .map((emp) => {
+      const entry = entryById.get(emp.id);
+      const standing = emp.standardWeeklyHours != null
+        ? emp.standardWeeklyHours * WEEKS_PER_PERIOD[frequency]
+        : null;
+      return {
+        employeeId: emp.id,
+        firstName: emp.firstName,
+        lastName: emp.lastName,
+        // Gusto labels the job each row pays as "<title> (Primary)".
+        title: `${emp.jobTitle} (Primary)`,
+        workerCode: emp.workerCode,
+        regularHours: standing ?? entry?.hours ?? 0,
+        hoursSource: standing != null ? "standard" : "app",
+        appHoursNotWritten: standing != null && entry && entry.hours > 0 ? entry.hours : null,
+        bonusCents: entry?.bonusCents ?? 0,
+        paycheckTipsCents: entry?.paycheckTipsCents ?? 0,
+        reportedCashTipsCents: entry?.reportedCashTipsCents ?? 0,
+      };
+    });
 
-  const rows: FilledTimesheetRow[] = template.rows.map((original) => {
-    const key = nameKey(original[iFirst], original[iLast]);
-    const entry = byName.get(key);
-    if (!entry) return { cells: original, source: "untouched", appHoursNotWritten: null };
-    matched.add(key);
-
-    const cells = [...original];
-    const templateHours = Number(original[iHours]);
-    const keepDefault = Number.isFinite(templateHours) && templateHours > 0;
-    if (!keepDefault) cells[iHours] = entry.hours.toFixed(2);
-    cells[iBonus] = money(entry.bonusCents);
-    cells[iPTips] = money(entry.paycheckTipsCents);
-    cells[iCTips] = money(entry.reportedCashTipsCents);
-    return {
-      cells,
-      source: keepDefault ? "gusto_default" : "app",
-      appHoursNotWritten: keepDefault && entry.hours > 0 ? entry.hours : null,
-    };
-  });
-
-  const missingFromTemplate = entries.filter(
-    (e) =>
-      !matched.has(nameKey(e.firstName, e.lastName)) &&
-      (e.hours > 0 || e.bonusCents > 0 || e.paycheckTipsCents > 0 || e.reportedCashTipsCents > 0),
-  );
+  const line = (r: TimesheetRow): string[] => [
+    r.lastName,
+    r.firstName,
+    r.title,
+    r.workerCode ?? "",
+    r.regularHours.toFixed(2),
+    "0.0", // overtime_hours — the app doesn't split overtime out
+    "0.0", // double_overtime_hours
+    "0.0", // missed_break_hours
+    money(r.bonusCents),
+    "", // commission
+    money(r.paycheckTipsCents),
+    money(r.reportedCashTipsCents),
+    "", // correction_payment
+    "0.0", // reimbursement
+    "", // personal_note
+  ];
 
   const csv =
-    [template.header, ...rows.map((r) => r.cells)]
-      .map((r) => r.map(csvCell).join(","))
-      .join("\n") + "\n";
+    [[...TIMESHEET_HEADER], ...rows.map(line)].map((r) => r.map(csvCell).join(",")).join("\n") + "\n";
 
-  return { header: template.header, rows, missingFromTemplate, csv };
+  return { rows, missingWorkerCode: rows.filter((r) => !r.workerCode), csv };
 }

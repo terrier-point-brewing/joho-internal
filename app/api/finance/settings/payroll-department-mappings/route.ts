@@ -28,7 +28,7 @@ export interface PayrollDepartmentGlMapping {
 }
 
 export async function GET() {
-  try { await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.payrollManage); } catch (res) { return res as Response; }
 
   try {
     const sb = createSupabaseAdminClient();
@@ -62,7 +62,7 @@ export async function GET() {
 }
 
 export async function PUT(req: NextRequest) {
-  try { await requirePermission(CAP.payrollOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.payrollManage); } catch (res) { return res as Response; }
 
   try {
     const body = (await req.json()) as {

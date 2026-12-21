@@ -1,76 +1,57 @@
 import { describe, it, expect } from "vitest";
-import { parseTimesheetTemplate, fillTimesheet, type TimesheetAppEntry } from "./gustoTimesheet";
+import { buildTimesheet, type TimesheetEmployee, type TimesheetAppEntry } from "./gustoTimesheet";
 
-const TEMPLATE = [
-  "last_name,first_name,title,worker_code,regular_hours,overtime_hours,double_overtime_hours,missed_break_hours,bonus,commission,paycheck_tips,cash_tips,correction_payment,reimbursement,personal_note",
-  "Brewer,Sam,Brewer (Primary),aaa111,80.0,0.0,0.0,0.0,,,,,,0.0,",
-  "Pour,Pat,Bartender (Primary),bbb222,0.0,0.0,0.0,0.0,,,,,,0.0,",
-  "Tap,Terry,Taproom Manager (Primary),ccc333,40.0,0.0,0.0,0.0,,,,,,0.0,",
-  "",
-].join("\n");
-
+const emp = (o: Partial<TimesheetEmployee>): TimesheetEmployee => ({
+  id: "e", firstName: "Pat", lastName: "Pour", jobTitle: "Bartender", workerCode: "bbb222", standardWeeklyHours: null, ...o,
+});
 const entry = (o: Partial<TimesheetAppEntry>): TimesheetAppEntry => ({
-  firstName: "Pat", lastName: "Pour", hours: 0, bonusCents: 0, paycheckTipsCents: 0, reportedCashTipsCents: 0, ...o,
+  employeeId: "e", hours: 0, bonusCents: 0, paycheckTipsCents: 0, reportedCashTipsCents: 0, ...o,
 });
 
-describe("parseTimesheetTemplate", () => {
-  it("reads header and rows, dropping the trailing blank line", () => {
-    const t = parseTimesheetTemplate(TEMPLATE);
-    expect(t.header).toHaveLength(15);
-    expect(t.rows).toHaveLength(3);
+const STAFF = [
+  emp({ id: "tap", firstName: "Terry", lastName: "Tap", jobTitle: "Taproom Manager", workerCode: "ccc333", standardWeeklyHours: 20 }),
+  emp({}),
+  emp({ id: "brew", firstName: "Sam", lastName: "Brewer", jobTitle: "Brewer", workerCode: "aaa111", standardWeeklyHours: 40 }),
+];
+
+describe("buildTimesheet", () => {
+  it("writes Gusto's exact template layout, in last-name order", () => {
+    const { csv } = buildTimesheet(STAFF, [], "biweekly");
+    expect(csv).toBe([
+      "last_name,first_name,title,worker_code,regular_hours,overtime_hours,double_overtime_hours,missed_break_hours,bonus,commission,paycheck_tips,cash_tips,correction_payment,reimbursement,personal_note",
+      "Brewer,Sam,Brewer (Primary),aaa111,80.00,0.0,0.0,0.0,,,,,,0.0,",
+      "Pour,Pat,Bartender (Primary),bbb222,0.00,0.0,0.0,0.0,,,,,,0.0,",
+      "Tap,Terry,Taproom Manager (Primary),ccc333,40.00,0.0,0.0,0.0,,,,,,0.0,",
+      "",
+    ].join("\n"));
   });
 
-  it("rejects a file that isn't the template", () => {
-    expect(() => parseTimesheetTemplate("Last Name,First Name,Amount\nA,B,1\n")).toThrow(/missing columns/);
-    expect(() => parseTimesheetTemplate("")).toThrow(/empty/);
-  });
-
-  it("handles a BOM, CRLF and quoted commas", () => {
-    const t = parseTimesheetTemplate(
-      "\uFEFFlast_name,first_name,regular_hours,bonus,paycheck_tips,cash_tips,personal_note\r\n\"O'Neil, Jr\",Al,0.0,,,,\"said \"\"hi\"\"\"\r\n",
-    );
-    expect(t.rows[0][0]).toBe("O'Neil, Jr");
-    expect(t.rows[0][6]).toBe('said "hi"');
-  });
-});
-
-describe("fillTimesheet", () => {
-  const template = parseTimesheetTemplate(TEMPLATE);
-
-  it("writes hours, bonus and tips onto a matched hourly row and leaves the rest alone", () => {
-    const out = fillTimesheet(template, [
+  it("writes tracked hours, bonus and tips for shift staff; zero money stays blank", () => {
+    const { rows, csv } = buildTimesheet(STAFF, [
       entry({ hours: 24.3667, bonusCents: 1250, paycheckTipsCents: 30455, reportedCashTipsCents: 400 }),
-    ]);
-    expect(out.rows[1].source).toBe("app");
-    expect(out.rows[1].cells.join(",")).toBe(
-      "Pour,Pat,Bartender (Primary),bbb222,24.37,0.0,0.0,0.0,12.50,,304.55,4.00,,0.0,",
-    );
-    expect(out.rows[0]).toMatchObject({ source: "untouched", cells: template.rows[0] });
-    expect(out.missingFromTemplate).toEqual([]);
+    ], "biweekly");
+    expect(rows[1]).toMatchObject({ regularHours: 24.3667, hoursSource: "app", appHoursNotWritten: null });
+    expect(csv.split("\n")[2]).toBe("Pour,Pat,Bartender (Primary),bbb222,24.37,0.0,0.0,0.0,12.50,,304.55,4.00,,0.0,");
   });
 
-  it("leaves zero money blank, as the template does", () => {
-    const out = fillTimesheet(template, [entry({ hours: 5 })]);
-    expect(out.rows[1].cells.slice(8, 12)).toEqual(["", "", "", ""]);
+  it("standing hours follow the pay frequency", () => {
+    expect(buildTimesheet(STAFF, [], "weekly").rows.map((r) => r.regularHours)).toEqual([40, 0, 20]);
   });
 
-  it("keeps Gusto's standing hours on a salaried row but still writes tips, and reports the shift hours", () => {
-    const out = fillTimesheet(template, [
-      entry({ firstName: "terry", lastName: " TAP ", hours: 6.5, paycheckTipsCents: 5000 }),
-    ]);
-    expect(out.rows[2].source).toBe("gusto_default");
-    expect(out.rows[2].cells[4]).toBe("40.0");
-    expect(out.rows[2].cells[10]).toBe("50.00");
-    expect(out.rows[2].appHoursNotWritten).toBe(6.5);
+  it("keeps standing hours when the person also worked shifts, still writes their tips, and reports the hours", () => {
+    const { rows } = buildTimesheet(STAFF, [entry({ employeeId: "tap", hours: 6.5, paycheckTipsCents: 5000 })], "biweekly");
+    expect(rows[2]).toMatchObject({
+      regularHours: 40, hoursSource: "standard", appHoursNotWritten: 6.5, paycheckTipsCents: 5000,
+    });
   });
 
-  it("reports an app entry with pay that has no template row, and ignores an empty one", () => {
-    const ghost = entry({ firstName: "New", lastName: "Hire", hours: 8 });
-    const out = fillTimesheet(template, [ghost, entry({ firstName: "Gone", lastName: "Away" })]);
-    expect(out.missingFromTemplate).toEqual([ghost]);
+  it("lists rows with no worker code", () => {
+    const { missingWorkerCode } = buildTimesheet([emp({ workerCode: null }), emp({ id: "x", lastName: "Zed" })], [], "biweekly");
+    expect(missingWorkerCode.map((r) => r.lastName)).toEqual(["Pour"]);
   });
 
-  it("round-trips: an unfilled template comes back byte-identical", () => {
-    expect(fillTimesheet(template, []).csv).toBe(TEMPLATE);
+  it("quotes a name containing a comma", () => {
+    const { csv } = buildTimesheet([emp({ lastName: "O'Neil, Jr" })], [], "biweekly");
+    expect(csv.split("\n")[1].startsWith('"O\'Neil, Jr",Pat,')).toBe(true);
   });
 });
