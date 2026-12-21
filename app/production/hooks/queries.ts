@@ -9,6 +9,7 @@ import {
   RecipeSquareLinkRow, BatchConversion, MappingGridResponse, MappingCellVariation,
 } from "../types";
 import { queryKeys } from "@/lib/query-keys";
+import type { SquareSetup } from "@/lib/production/squareSetup";
 import type { IngredientUnit } from "@/lib/production/units";
 // Type-only — the preview payload's shape is owned by the builder that produces it.
 import type { InvoicePreviewResult } from "@/lib/production/exportInvoicePreview";
@@ -180,6 +181,16 @@ export function useSquareMappingGridQuery() {
   });
 }
 
+/** Beers with a packaging that has no Square item yet, each with what to create. */
+export function useSquareSetupQuery() {
+  return useQuery({
+    queryKey: queryKeys.production.squareSetup(),
+    queryFn: () => fetchJson<SquareSetup>("/api/production/square-setup"),
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
+}
+
 /**
  * Refresh every cache that reads recipe↔Square mappings.
  *
@@ -194,6 +205,9 @@ export function invalidateSquareMappings(qc: QueryClient): Promise<void> {
   return Promise.all([
     qc.invalidateQueries({ queryKey: queryKeys.production.squareMappingGrid() }),
     qc.invalidateQueries({ queryKey: queryKeys.production.recipeSquareLinks() }),
+    qc.invalidateQueries({ queryKey: queryKeys.production.squareSetup() }),
+    // Home lists the beers still waiting; a link made here takes one off it.
+    qc.invalidateQueries({ queryKey: queryKeys.home.alerts() }),
   ]).then(() => undefined);
 }
 

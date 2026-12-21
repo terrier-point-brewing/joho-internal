@@ -93,6 +93,9 @@ export async function fetchMappingGrid(supabase: DbClient): Promise<MappingGrid>
   const sqVarRows: SquareCatalogVariationFlat[] = (sqVarData ?? []).flatMap((sv: Record<string, unknown>) => {
     const item = sv.square_catalog_items as unknown as { square_item_id: string; item_name: string; category_name: string | null } | null;
     if (!item) return [];
+    // Deleted in Square, or on an archived item: never something to suggest.
+    // (Absent on a source that predates the field, which means live.)
+    if (sv.is_live === false) return [];
     return [{
       squareVariationId: sv.square_variation_id as string,
       squareItemId: item.square_item_id,
