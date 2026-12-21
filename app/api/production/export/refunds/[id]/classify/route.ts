@@ -24,7 +24,7 @@ const REASONS: RefundReason[] = [
  * runs the same inventory/excise consequences an app-issued refund would have.
  */
 export async function POST(req: NextRequest, { params }: RouteParams) {
-  try { await requirePermission(CAP.exportOperate); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.exportRefund); } catch (res) { return res as Response; }
 
   const supabase = createSupabaseAdminClient();
   const { id } = await params;

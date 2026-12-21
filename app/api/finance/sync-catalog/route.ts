@@ -12,7 +12,19 @@ export const dynamic = "force-dynamic";
  * lib/square/syncCatalog.ts so the deletion-marking pass can be unit tested.
  */
 export async function POST() {
-  try { await requirePermission(CAP.financeTransactionsManage); } catch (res) { return res as Response; }
+  // Two doors, one room. Refreshing the mirror is part of keeping Square and the
+  // app catalog in step, so whoever can edit Square Item Mappings (catalog:
+  // operate — brewer and taproom manager) can press it without an admin. The
+  // GL-mapping screen under Settings › Finance presses the same route, and the
+  // finance controller holds finance.transactions:manage but only catalog:read,
+  // so that grant still opens it too. requirePermission stays the first check,
+  // so a signed-out caller still gets its 401.
+  try {
+    await requirePermission(CAP.catalogOperate);
+  } catch (res) {
+    if ((res as Response).status !== 403) return res as Response;
+    try { await requirePermission(CAP.financeTransactionsManage); } catch (res2) { return res2 as Response; }
+  }
 
   // Bust the 5-min live-catalog cache so this sync — and every cached reader of
   // it, e.g. the taproom restock picker via /api/production/square-catalog —
