@@ -377,7 +377,7 @@ export default function PeriodClosePanel({
           }
         >
           {duplicates > 0 ? (
-            <Link href="/finance/transactions/duplicates" className="btn-secondary self-start">
+            <Link href="/finance/transactions/review?view=duplicates" className="btn-secondary self-start">
               Review {duplicates} possible duplicate{duplicates === 1 ? "" : "s"}
             </Link>
           ) : (
