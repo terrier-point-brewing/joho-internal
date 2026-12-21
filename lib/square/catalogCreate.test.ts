@@ -119,6 +119,6 @@ describe("nameClashes", () => {
 describe("the gate", () => {
   it("ships shut", () => {
     // Opening it is the owner's call after one watched trial; see createGate.ts.
-    expect(CREATE_IN_SQUARE_ENABLED).toBe(true); // TRIAL 2026-12-21
+    expect(CREATE_IN_SQUARE_ENABLED).toBe(false);
   });
 });

@@ -101,9 +101,7 @@
 // Turning this on makes cold storage overwrite Square. If it is ever shut again,
 // re-open it the same way — adjudicate the disagreements first, then flip. The
 // gate is the last thing to flip, not the first.
-// TRIAL 2026-12-21: shut for the first "Create in Square" trial (Oatmeal Stout draft), so a
-// brand-new item is not counted into in the same hour. Re-opened by the PR that follows.
-export const PUSH_TO_SQUARE_ENABLED = false;
+export const PUSH_TO_SQUARE_ENABLED = true;
 
 /** Drift below this is left alone — rounding and in-flight sales, not a real gap. */
 export const DRIFT_THRESHOLD = 0.5;
