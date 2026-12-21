@@ -31,6 +31,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
     const task = await getTask(sb, id);
     if (!task) return NextResponse.json({ error: "Task not found" }, { status: 404 });
+    // Recomputing a filed return would overwrite the record of what was sent.
+    if (task.status !== "open") {
+      return NextResponse.json({ error: "This filing is already recorded as filed, so its figures can't be refreshed." }, { status: 409 });
+    }
 
     const schedule = await getSchedule(sb, task.schedule_id);
     if (!schedule) return NextResponse.json({ error: "Schedule not found" }, { status: 404 });

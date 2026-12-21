@@ -7,16 +7,21 @@ import PageHeader from "@/app/components/PageHeader";
 import StickyHeader from "@/app/components/StickyHeader";
 import TabBar, { type TabDef } from "@/app/components/TabBar";
 import Banner from "@/app/components/ui/Banner";
+import { CAP } from "@/lib/auth/capabilities";
+import { usePermissions } from "@/lib/hooks/useUserRole";
 import { useTaxData } from "./hooks/useTaxData";
 import TaskList from "./TaskList";
 import ScheduleList from "./ScheduleList";
 
 type TaxSubtab = "schedules" | "open" | "closed";
 
+// What needs filing comes first and is where the page lands: that is the
+// only reason most people open it. Schedules are setup, so they sit last and
+// only show for someone who can change them.
 const TABS: TabDef<TaxSubtab>[] = [
+  { key: "open", label: "To file" },
+  { key: "closed", label: "Filed" },
   { key: "schedules", label: "Schedules" },
-  { key: "open", label: "Open Tasks" },
-  { key: "closed", label: "Closed Tasks" },
 ];
 
 function isTaxSubtab(value: string | null): value is TaxSubtab {
@@ -24,9 +29,8 @@ function isTaxSubtab(value: string | null): value is TaxSubtab {
 }
 
 /**
- * `?tab=` picks the landing subtab. A worksheet's Back link uses it to return
- * to Open Tasks — where the filer came from — rather than dropping them on
- * Schedules. It's only the initial value: clicking a tab afterwards is local
+ * `?tab=` picks the landing subtab; without it the page opens on what needs
+ * filing. It's only the initial value: clicking a tab afterwards is local
  * state and doesn't rewrite the URL.
  */
 export default function FinanceTaxPage() {
@@ -41,14 +45,18 @@ function FinanceTaxPageInner() {
   const { tasks, schedules, parties, isLoading, isError, error } = useTaxData();
   const searchParams = useSearchParams();
   const requestedTab = searchParams.get("tab");
-  const [tab, setTab] = useState<TaxSubtab>(isTaxSubtab(requestedTab) ? requestedTab : "schedules");
+  const { can } = usePermissions();
+  const tabs = can(CAP.taxManage) ? TABS : TABS.filter((t) => t.key !== "schedules");
+  const [tab, setTab] = useState<TaxSubtab>(
+    isTaxSubtab(requestedTab) && tabs.some((t) => t.key === requestedTab) ? requestedTab : "open",
+  );
 
   return (
     <main className="px-4 sm:px-6">
       <StickyHeader>
         <FinanceNav mobile />
-        <PageHeader title="Tax" description="Filing tasks" />
-        <TabBar tabs={TABS} activeKey={tab} onSelect={setTab} className="mb-0" />
+        <PageHeader title="Tax" description="Returns to file and pay" />
+        <TabBar tabs={tabs} activeKey={tab} onSelect={setTab} className="mb-0" />
       </StickyHeader>
 
       <div className="mt-4 pb-4 sm:pb-8">

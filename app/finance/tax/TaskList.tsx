@@ -25,7 +25,7 @@ interface TaskListProps {
 
 const URGENCY_RANK: Record<TaskUrgency, number> = { overdue: 0, "due-soon": 1, open: 2 };
 const URGENCY_TONE: Record<TaskUrgency, Tone> = { overdue: "danger", "due-soon": "info", open: "neutral" };
-const URGENCY_LABEL: Record<TaskUrgency, string> = { overdue: "Overdue", "due-soon": "Due soon", open: "Open" };
+const URGENCY_LABEL: Record<TaskUrgency, string> = { overdue: "Overdue", "due-soon": "Due soon", open: "Ready to file" };
 
 /** Date-only (YYYY-MM-DD) strings anchored at UTC noon so no host timezone shifts the calendar day. */
 function formatIsoDate(iso: string): string {
@@ -87,7 +87,7 @@ export default function TaskList({ tasks, schedules, parties, status }: TaskList
       {status === "open" ? (
         openRows.length === 0 ? (
           <p className="text-sm text-faint px-1">
-            {activeCount > 0 ? "No open tasks match your filters." : "Nothing open — all caught up."}
+            {activeCount > 0 ? "No returns to file match your filters." : "Nothing to file right now. The next returns appear here on the 1st of the month."}
           </p>
         ) : (
           <Card padding="">
@@ -106,7 +106,7 @@ export default function TaskList({ tasks, schedules, parties, status }: TaskList
         )
       ) : doneRows.length === 0 ? (
         <p className="text-sm text-faint px-1">
-          {activeCount > 0 ? "No closed tasks match your filters." : "Nothing closed yet."}
+          {activeCount > 0 ? "No filed returns match your filters." : "Nothing filed yet."}
         </p>
       ) : (
         <Card padding="">
@@ -117,7 +117,7 @@ export default function TaskList({ tasks, schedules, parties, status }: TaskList
                 task={task}
                 label={partyLabel.get(task.filing_key) ?? task.filing_key}
                 tone={task.status === "completed" ? "success" : "neutral"}
-                statusLabel={task.status === "completed" ? "Completed" : "Skipped"}
+                statusLabel={task.status === "completed" ? "Filed" : "Skipped"}
               />
             ))}
           </ul>

@@ -34,6 +34,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   try {
     const body = (await req.json()) as { worksheet: WorksheetData };
     const sb = createSupabaseAdminClient();
+    const existing = await getTask(sb, id);
+    if (!existing) return NextResponse.json({ error: "Task not found" }, { status: 404 });
+    // A filed return's figures are a record of what was sent. The screen hides
+    // its inputs; this is what actually stops a write.
+    if (existing.status !== "open") {
+      return NextResponse.json({ error: "This filing is already recorded as filed, so its figures can't be changed." }, { status: 409 });
+    }
     const task = await saveWorksheet(sb, id, body.worksheet);
     return NextResponse.json(task);
   } catch (err) {

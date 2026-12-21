@@ -15,7 +15,7 @@ import { pickSensitiveValues } from "@/lib/tax/profiles";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  try { await requirePermission(CAP.taxPiiReveal); } catch (res) { return res as Response; }
+  try { await requirePermission(CAP.taxCredentialReveal); } catch (res) { return res as Response; }
 
   try {
     const sb = createSupabaseAdminClient();

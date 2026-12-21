@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ROLE_BUNDLES } from "./roleGrants";
 import { CAP } from "./capabilities";
-import { effectiveLevel } from "./resolve";
+import { can, effectiveLevel } from "./resolve";
 import { SCOPES, ROOT, type ScopeKey, type Section } from "./scopes";
 
 const SECTIONS: Section[] = ["taproom", "production", "finance", "payroll", "catalog", "brand", "marketing", "org", "partner"];
@@ -62,8 +62,25 @@ describe("ROLE_BUNDLES", () => {
   });
 
   it("keeps every staff bundle out of the partner portal", () => {
-    for (const role of ["viewer", "brewer", "manager", "custom"] as const) {
+    for (const role of ["viewer", "brewer", "manager", "finance", "custom"] as const) {
       expect(effectiveLevel(ROLE_BUNDLES[role], "partner.portal")).toBeNull();
+    }
+  });
+
+  it("gives finance the books and payroll at manage, and read-only everywhere else it reaches", () => {
+    const f = ROLE_BUNDLES.finance;
+    for (const scope of ["finance.access", "finance.statements", "finance.transactions", "finance.tax", "finance.tax.filing", "payroll"] as const) {
+      expect(effectiveLevel(f, scope), scope).toBe("manage");
+    }
+    // Revealing tax PII needs admin on the leaf; finance stops one short.
+    expect(can(f, "finance.tax.pii", "admin")).toBe(false);
+    for (const scope of Object.keys(SCOPES) as ScopeKey[]) {
+      if (scope.startsWith("finance.") || scope === "payroll") continue;
+      const level = effectiveLevel(f, scope);
+      expect(level === null || level === "read", scope).toBe(true);
+    }
+    for (const scope of ["org.users", "org.business", "org.jobs", "brand.access", "marketing.access", "production.brewing", "partner.portal"] as const) {
+      expect(effectiveLevel(f, scope), scope).toBeNull();
     }
   });
 

@@ -1,7 +1,7 @@
 import type { ScopeGrants } from "./resolve";
 import { ROOT } from "./scopes";
 
-export type UserRole = "viewer" | "brewer" | "manager" | "admin" | "custom" | "partner";
+export type UserRole = "viewer" | "brewer" | "manager" | "finance" | "admin" | "custom" | "partner";
 
 /**
  * The entire permission matrix, in one file.
@@ -35,6 +35,27 @@ export const ROLE_BUNDLES: Record<UserRole, ScopeGrants> = {
     // cannot enter — so it was removed rather than made real. Manager holds
     // no `manage` anywhere; restoring any of this is a grant edit, not a code
     // change.
+  },
+
+  // The finance controller: runs the books, tax and payroll, and can read the
+  // operations those numbers come from. Seeded by 20270104100000_finance_role.sql.
+  finance: {
+    // Bare `finance` rolls down into statements, transactions and all of tax.
+    // `manage`, not `admin`: closing periods, coding transactions and filing
+    // are in; revealing tax PII (finance.tax.pii at admin) stays with Admin.
+    finance: "manage",
+    // Full payroll — the only level that sees Gusto data and pay rates.
+    payroll: "manage",
+    // Read-only into what the books are built from: taproom sales, export
+    // invoices, inventory on hand, partner accounts and Square item mappings.
+    // No operate anywhere outside finance and payroll, and no `org` key, so
+    // users, business settings and cron jobs stay with Admin.
+    "taproom.access": "read",
+    "taproom.performance": "read", "taproom.targets": "read",
+    "production.access": "read",
+    "production.export": "read", "production.inventory": "read",
+    "production.partners": "read",
+    catalog: "read",
   },
 
   brewer: {

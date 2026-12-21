@@ -24,7 +24,7 @@ import { MARKETING_TABS } from "@/app/marketing/nav-config";
 import { SETTINGS_GROUPS } from "@/app/settings/nav-config";
 
 const ROLE_LABELS: Record<string, string> = {
-  viewer: "Viewer", brewer: "Brewer", manager: "Manager", admin: "Admin",
+  viewer: "Viewer", brewer: "Brewer", manager: "Manager", finance: "Finance", admin: "Admin",
 };
 
 const STORAGE_KEY = "tpb-sidebar-collapsed";
@@ -252,7 +252,7 @@ export default function NavBar() {
                 {canAccessFinance && (
                   <>
                     <Link
-                      href="/finance/financials"
+                      href="/finance"
                       className={`px-3 py-2 rounded text-sm font-medium transition-colors ${
                         isFinance ? "bg-surface-mid text-primary" : "text-secondary hover:text-strong hover:bg-surface-mid/50"
                       }`}
@@ -334,7 +334,7 @@ export default function NavBar() {
               </Link>
             )}
             {!loading && canAccessFinance && (
-              <Link href="/finance/financials" title="Finance"
+              <Link href="/finance" title="Finance"
                 className={`w-7 h-7 flex items-center justify-center rounded transition-colors ${isFinance ? "bg-surface-mid text-accent" : "text-faint hover:text-body hover:bg-surface-mid/50"}`}>
                 <FinanceIcon />
               </Link>
@@ -419,7 +419,7 @@ export default function NavBar() {
         const sections: { href: string; active: boolean; label: string; icon: React.ReactNode }[] = [
           { href: "/taproom/performance", active: isTaproom, label: "Taproom", icon: <TaproomIcon /> },
           ...(!loading && canAccessProduction ? [{ href: "/production/intake", active: isProduction, label: "Production", icon: <ProductionIcon /> }] : []),
-          ...(!loading && canAccessFinance ? [{ href: "/finance/financials", active: isFinance, label: "Finance", icon: <FinanceIcon /> }] : []),
+          ...(!loading && canAccessFinance ? [{ href: "/finance", active: isFinance, label: "Finance", icon: <FinanceIcon /> }] : []),
           ...(!loading ? [{ href: "/settings/user/account", active: isSettings, label: "Settings", icon: <SettingsIcon /> }] : []),
           ...(!loading && canAccessBrand ? [{ href: "/brand/guide", active: isBrand, label: "Brand", icon: <BrandIcon /> }] : []),
           ...(!loading && canAccessMarketing ? [{ href: "/marketing/calendar", active: isMarketing, label: "Marketing", icon: <MarketingIcon /> }] : []),

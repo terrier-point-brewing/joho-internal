@@ -98,7 +98,12 @@ export const CAP = {
   // so it can be granted without conferring the rest of finance.tax.
   taxFilingRead: { scope: "finance.tax.filing", level: "read" },
   taxFilingManage: { scope: "finance.tax.filing", level: "manage" },
+  // Personal data nobody needs in order to file: the representative's SSN.
   taxPiiReveal: { scope: "finance.tax.pii", level: "admin" },
+  // Filing credentials — the bank numbers a payment is drafted from, a portal
+  // PIN. Whoever files has to be able to read them, so this sits at `operate`
+  // and rolls down from a `finance.tax: operate` grant. The SSN does not.
+  taxCredentialReveal: { scope: "finance.tax.pii", level: "operate" },
 
   payrollRead: { scope: "payroll", level: "read" },
   payrollOperate: { scope: "payroll", level: "operate" },
