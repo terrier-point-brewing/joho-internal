@@ -59,10 +59,10 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
       },
       {
         key: "ramp",
-        title: "Approve bills and fix uncoded spend",
-        summary: "No bill waiting for approval, and every Ramp transaction coded and sent to QuickBooks.",
+        title: "Approve bills in Ramp",
+        summary: "No bill waiting for approval or left unpaid.",
         external: RAMP,
-        sources: ["ramp-open-bills", "ramp-quickbooks"],
+        sources: ["ramp-open-bills"],
       },
       {
         key: "close",

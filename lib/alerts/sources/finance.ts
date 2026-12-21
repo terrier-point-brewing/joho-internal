@@ -2,7 +2,7 @@
  * Finance alerts: the month-end close, tax filings, the integrations the
  * balance sheet reads from. Each reads what its screen reads.
  */
-import { QUICKBOOKS_UPLOAD_FIRST_DAY, loadUploadedPeriods, quickbooksCloseDue } from "@/lib/finance/quickbooksClose";
+import { isStartingPeriod, loadUploadedPeriods, quickbooksCloseDue } from "@/lib/finance/quickbooksClose";
 import "@/lib/tax/parties";
 import { CAP } from "@/lib/auth/capabilities";
 import {
@@ -27,7 +27,6 @@ import {
   unclosedPeriodEnds,
   type CloseEvent,
 } from "./closeReadiness";
-import { fetchAllRows } from "@/lib/supabase/paginate";
 import { agedSeverity, dollars, periodLabel, plural, shortDate } from "./helpers";
 
 // ── Month-end close ──────────────────────────────────────────────────────────
@@ -340,93 +339,13 @@ export const rampOpenBills: AlertSource = {
   },
 };
 
-// ── Ramp transactions QuickBooks does not have ───────────────────────────────
-// Ramp says, for every transaction, whether it has gone to QuickBooks. One that
-// has not is almost always missing its category or receipt, and Ramp will not
-// send it until that is fixed. One line per kind, not per transaction: a hundred
-// rows here would bury everything else. Cards, bills and reimbursements link to
-// the Review tab, where the category is chosen and sent to Ramp; a bank
-// withdrawal can only be coded in Ramp, so it links to the ledger.
-
-/** Where each kind is worked. Review has no bank withdrawals: Ramp takes no category for one from outside. */
-const REVIEW_HREF = "/finance/transactions/review";
-const LEDGER_HREF = "/finance/transactions/expenses?qbsync=not_synced";
-const QB_FIX: Record<string, { href: string; fix: string }> = {
-  card: { href: REVIEW_HREF, fix: "Choose the account under Review and mark it ready; Ramp sends it on." },
-  reimbursement: { href: `${REVIEW_HREF}?view=send`, fix: "Mark it ready under Review once it has a category; a missing category is added in Ramp." },
-  bill: { href: REVIEW_HREF, fix: "Choose the account under Review, then push the bill to QuickBooks from Ramp." },
-  bank: { href: LEDGER_HREF, fix: "Add the QuickBooks category in Ramp; it syncs once complete." },
-};
-
-const QB_KIND: Record<string, { one: string; many: string }> = {
-  card: { one: "card transaction", many: "card transactions" },
-  bill: { one: "bill", many: "bills" },
-  reimbursement: { one: "reimbursement", many: "reimbursements" },
-  bank: { one: "bank withdrawal", many: "bank withdrawals" },
-};
-
-export const rampQuickbooks: AlertSource = {
-  key: "ramp-quickbooks",
-  label: "Ramp transactions not in QuickBooks",
-  section: "finance",
-  href: REVIEW_HREF,
-  requires: CAP.financeTransactionsRead,
-  async load(admin, { today }) {
-    type Row = { ramp_object: string | null; qb_sync_status: string; state: string | null; accounting_date: string | null };
-    const rows = await fetchAllRows<Row>(() =>
-      admin
-        .from("expenses")
-        .select("ramp_object, qb_sync_status, state, accounting_date")
-        .in("qb_sync_status", ["NOT_SYNC_READY", "NOT_SYNCED", "BILL_SYNCED"])
-        // From the first uploaded month on, QuickBooks gets the month as one
-        // journal (lib/finance/quickbooksClose.ts) and Ramp's sync is no longer
-        // the route, so only spending from before then is still Ramp's to send.
-        .lt("accounting_date", QUICKBOOKS_UPLOAD_FIRST_DAY)
-        .is("excluded_at", null)
-        .order("id", { ascending: true }),
-    );
-
-    // A month that has ended is one QuickBooks cannot be closed for while these sit outside it.
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const items: AlertItem[] = [];
-
-    const summarise = (key: string, subset: Row[], title: (n: number) => string, fix: string, href: string) => {
-      if (subset.length === 0) return;
-      const dates = subset.map((r) => r.accounting_date).filter((d): d is string => !!d).sort();
-      const stale = subset.filter((r) => r.accounting_date && r.accounting_date < monthStart).length;
-      items.push({
-        key,
-        title: title(subset.length),
-        detail: `${stale > 0 ? `${stale} from a month that has already ended, which holds up closing it. ` : ""}${fix}`,
-        href,
-        severity: stale > 0 ? "danger" : "info",
-        when: dates[0] ?? null,
-      });
-    };
-
-    for (const [kind, noun] of Object.entries(QB_KIND)) {
-      // A card charge that has not cleared cannot be coded yet.
-      const waiting = rows.filter((r) =>
-        (r.ramp_object ?? "card") === kind && r.qb_sync_status !== "BILL_SYNCED" && r.state !== "PENDING");
-      summarise(
-        `ramp-qb:${kind}`,
-        waiting,
-        (n) => `${n} ${n === 1 ? noun.one : noun.many} not in QuickBooks`,
-        QB_FIX[kind].fix,
-        QB_FIX[kind].href,
-      );
-    }
-
-    summarise(
-      "ramp-qb:bill-payment",
-      rows.filter((r) => r.qb_sync_status === "BILL_SYNCED" && r.state === "PAID"),
-      (n) => `${plural(n, "paid bill")} whose payment is not in QuickBooks`,
-      "QuickBooks still shows these as owed. Re-sync the payment from Ramp.",
-      LEDGER_HREF,
-    );
-    return items;
-  },
-};
+// ── Ramp spending and QuickBooks ─────────────────────────────────────────────
+// There was a source here listing Ramp transactions QuickBooks did not have.
+// It is gone on purpose: QuickBooks gets each month as one uploaded journal
+// (lib/finance/quickbooksClose.ts) and Ramp's own connection to it is taken to
+// be off, so "not sent by Ramp" is the normal state of every transaction and
+// no longer something to chase. Spend with no account still blocks the close,
+// through the balance-close source above.
 
 // ── Integrations that stopped working ────────────────────────────────────────
 
@@ -477,7 +396,9 @@ export const quickbooksClose: AlertSource = {
     return quickbooksCloseDue((app.data ?? []) as Event[], uploaded, today).map((periodEnd) => ({
       key: `quickbooks-close:${periodEnd}`,
       title: `${formatPeriodLabel(periodEnd)} is closed here but not in QuickBooks`,
-      detail: "Prepare its journal, import it into QuickBooks, then record it. Steps 7 to 9.",
+      detail: isStartingPeriod(periodEnd)
+        ? "This is the starting month. Upload QuickBooks' trial balance, then import the starting entry. Steps 7 to 9."
+        : "Prepare its journal, import it into QuickBooks, then record it. Steps 7 to 9.",
       href: `/finance/period-close/${periodEnd}`,
       severity: agedSeverity(periodEnd, today, 45),
       when: periodEnd,
@@ -485,4 +406,4 @@ export const quickbooksClose: AlertSource = {
   },
 };
 
-export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, rampQuickbooks, balanceClose, quickbooksClose, taxFilings, connections];
+export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, balanceClose, quickbooksClose, taxFilings, connections];

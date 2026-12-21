@@ -21,6 +21,13 @@ describe("monthsValuedLive", () => {
     expect(monthsValuedLive({}, MONTHS, null)).toEqual([]);
   });
 
+  it("never values a month from before tracking began, given every snapshot the shelf has", () => {
+    // March, asked about in December, with snapshots from July on. Passing
+    // only the snapshots up to March (none) is what once made it look live.
+    expect(monthsValuedLive({ "2026-07": 1, "2026-11": 1 }, ["2026-03"], "2026-12")).toEqual([]);
+    expect(monthsValuedLive({}, ["2026-03"], "2026-12")).toEqual(["2026-03"]);
+  });
+
   it("a shelf with no snapshots at all is live from the first month asked for", () => {
     expect(monthsValuedLive({}, MONTHS, "2026-08")).toEqual(["2026-07", "2026-08"]);
   });

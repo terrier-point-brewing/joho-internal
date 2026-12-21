@@ -5,6 +5,10 @@
 // from the closed figures and imported by hand. So these steps are short on
 // purpose -- download the file, import it, say it is done -- and nothing in
 // them asks the reader to decide an account or a number.
+//
+// The starting month (December 2026) has one step more, once: upload the trial
+// balance QuickBooks exports, so the first entry is measured from what
+// QuickBooks really holds and not from what the app assumes it holds.
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,9 +19,21 @@ import CloseStep from "./CloseStep";
 import { formatPeriodLabel } from "../closeTasks";
 import { BALANCING_ACCOUNT_NAME, type StoredJournal } from "@/lib/finance/quickbooksClose";
 
+interface TrialBalanceSummary {
+  fileName: string | null;
+  uploadedAt: string;
+  accounts: number;
+  totalCents: number;
+  /** Accounts QuickBooks has and the app's chart does not; the starting entry empties them. */
+  quickbooksOnly: { name: string; debitCents: number; creditCents: number }[];
+}
+
 interface Response {
   periodEnd: string;
   byUpload: boolean;
+  /** The one month whose entry is measured against QuickBooks' own trial balance. */
+  starting: boolean;
+  trialBalance: TrialBalanceSummary | null;
   closedHere: boolean;
   journal: StoredJournal | null;
   /** An earlier month that has to be uploaded before this one, as its month-end date. */
@@ -45,7 +61,7 @@ export default function QuickbooksCloseSteps({
 }) {
   const qc = useQueryClient();
   const label = formatPeriodLabel(periodEnd);
-  const [busy, setBusy] = useState<"prepare" | "uploaded" | "void" | null>(null);
+  const [busy, setBusy] = useState<"prepare" | "uploaded" | "void" | "trial-balance" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The download is a plain link, so the page cannot know the file was saved;
   // this only remembers that the button was pressed in this visit.
@@ -62,20 +78,20 @@ export default function QuickbooksCloseSteps({
   const balancing = journal?.balancingCents ?? 0;
   const owed = data?.earlierMonthOwed ?? null;
 
-  async function act(action: "prepare" | "uploaded" | "void") {
+  async function act(action: "prepare" | "uploaded" | "void" | "trial-balance", extra: { csv?: string; fileName?: string } = {}) {
     setBusy(action);
     setError(null);
     try {
       const res = await fetch("/api/finance/quickbooks-close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ periodEnd, action }),
+        body: JSON.stringify({ periodEnd, action, ...extra }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(typeof body.error === "string" ? body.error : "That did not go through. Try again.");
       }
-      if (action === "prepare") setDownloaded(false);
+      if (action === "prepare" || action === "trial-balance") setDownloaded(false);
       await Promise.all([
         qc.invalidateQueries({ queryKey: queryKeys.finance.quickbooksClose(periodEnd, closedHere) }),
         qc.invalidateQueries({ queryKey: queryKeys.home.all() }),
@@ -88,6 +104,17 @@ export default function QuickbooksCloseSteps({
   }
 
   const waiting = !closedHere;
+  const starting = data?.starting ?? false;
+  const trialBalance = data?.trialBalance ?? null;
+  // The starting month has one step more, so its later steps count from 8.
+  const first = starting ? 8 : 7;
+  const entry = starting ? "starting entry" : "journal";
+  const needsTrialBalance = starting && !trialBalance;
+
+  async function uploadTrialBalance(file: File | undefined) {
+    if (!file) return;
+    await act("trial-balance", { csv: await file.text(), fileName: file.name });
+  }
 
   // Before the upload began the month went to QuickBooks through Ramp's sync.
   // Offering a journal for it would invite a double count, so say so and stop.
@@ -100,8 +127,8 @@ export default function QuickbooksCloseSteps({
         statusLabel="Nothing to upload"
         how={
           <>
-            {label} reached QuickBooks through Ramp&apos;s own sync, so there is no journal to upload for it. The
-            upload starts with January 2027.
+            {label} is covered by the starting entry on December 2026, which is taken from QuickBooks&apos; balances
+            at the end of that month. It has no upload of its own.
           </>
         }
       />
@@ -112,14 +139,77 @@ export default function QuickbooksCloseSteps({
     <>
       {error && <Banner className="mt-2">{error}</Banner>}
 
+      {starting && (
+        <CloseStep
+          n={7}
+          title="Upload QuickBooks&apos; trial balance"
+          status={trialBalance ? "done" : waiting ? "review" : "todo"}
+          statusLabel={trialBalance ? undefined : waiting ? "After step 6" : undefined}
+          how={
+            <>
+              Done once. It tells the app what QuickBooks holds today, so the starting entry adds only what is
+              missing and nothing is counted twice. First switch off Ramp&apos;s connection to QuickBooks. Then in
+              QuickBooks: Reports → Trial Balance → set the period to end on the last day of {label} → Run report →
+              Export → Export to CSV. Upload that file here. Do not add anything dated in {label} or earlier to
+              QuickBooks after exporting it.
+            </>
+          }
+        >
+          {closedHere && canManage && !marked && (
+            <label className={`${trialBalance ? "btn-secondary" : "btn-primary"} self-start cursor-pointer`}>
+              {busy === "trial-balance" ? "Reading…" : trialBalance ? "Replace the file" : "Choose the trial balance (.csv)"}
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="sr-only"
+                disabled={busy !== null}
+                onChange={(e) => {
+                  void uploadTrialBalance(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          )}
+          {trialBalance && (
+            <>
+              <span className="text-2xs text-muted">
+                {trialBalance.fileName ?? "Trial balance"} · {trialBalance.accounts} accounts · debits and credits{" "}
+                {dollars(trialBalance.totalCents)} each · uploaded {fmtDay(trialBalance.uploadedAt)}
+              </span>
+              {trialBalance.quickbooksOnly.length > 0 && (
+                <div className="rounded border border-accent-border/40 bg-accent-muted/20 px-3 py-2 text-xs text-accent-soft max-w-prose">
+                  {trialBalance.quickbooksOnly.length === 1 ? "One account is" : `${trialBalance.quickbooksOnly.length} accounts are`} in
+                  QuickBooks and not in the app&apos;s chart. The starting entry empties{" "}
+                  {trialBalance.quickbooksOnly.length === 1 ? "it" : "them"}, because the app holds that money under
+                  its own accounts. If one of these should be a real account, add it under Settings first, then upload
+                  the file again.
+                  <ul className="mt-1 list-disc pl-4">
+                    {trialBalance.quickbooksOnly.map((l) => (
+                      <li key={l.name}>
+                        {l.name}: {dollars(l.debitCents || l.creditCents)} {l.debitCents ? "debit" : "credit"}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+        </CloseStep>
+      )}
+
       <CloseStep
-        n={7}
-        title="Prepare and download the QuickBooks journal"
-        status={marked ? "done" : waiting || owed ? "review" : "todo"}
-        statusLabel={marked ? undefined : waiting ? "After step 6" : owed ? "Not yet" : undefined}
+        n={first}
+        title={starting ? "Prepare and download the starting entry" : "Prepare and download the QuickBooks journal"}
+        status={marked ? "done" : waiting || owed || needsTrialBalance ? "review" : "todo"}
+        statusLabel={marked ? undefined : waiting ? "After step 6" : needsTrialBalance ? "After step 7" : owed ? "Not yet" : undefined}
         how={
           waiting ? (
             <>Once {label} is closed here, it becomes one journal entry for QuickBooks. Nothing to do yet.</>
+          ) : starting ? (
+            <>
+              One journal entry takes every account in QuickBooks from what its trial balance shows to where the books
+              stand at the end of {label}. After it QuickBooks matches the app, and each later month is one more file.
+            </>
           ) : (
             <>
               One journal entry brings QuickBooks up to where the books stand at the end of {label}: a line per
@@ -135,9 +225,9 @@ export default function QuickbooksCloseSteps({
             {formatPeriodLabel(owed)} has not been uploaded yet. Entries go in order, so do that month first.
           </p>
         )}
-        {closedHere && data && !journal && !owed && canManage && (
+        {closedHere && data && !journal && !owed && !needsTrialBalance && canManage && (
           <button type="button" className="btn-primary self-start" disabled={busy !== null} onClick={() => act("prepare")}>
-            {busy === "prepare" ? "Preparing… this takes a minute" : "Prepare journal"}
+            {busy === "prepare" ? "Preparing… this takes a minute" : `Prepare ${entry}`}
           </button>
         )}
         {journal && (
@@ -145,8 +235,8 @@ export default function QuickbooksCloseSteps({
             {balancing !== 0 && (
               <p className="rounded border border-accent-border/40 bg-accent-muted/20 px-3 py-2 text-xs text-accent-soft max-w-prose">
                 The entry includes {dollars(Math.abs(balancing))} on an account named “{journal.lines.find((l) => l.kind === "balancing")?.account ?? BALANCING_ACCOUNT_NAME}”. That
-                is the change in the balancing difference (step 5) since the last upload: money the app could not
-                place. The account has to exist in QuickBooks before the import.
+                is {starting ? "what the app could not place as of the end of the month" : "the change since the last upload in what the app could not place"}{" "}
+                (the balancing difference, step 5). The account has to exist in QuickBooks before the import.
               </p>
             )}
             <div className="flex items-center gap-3 flex-wrap">
@@ -155,7 +245,7 @@ export default function QuickbooksCloseSteps({
                 className={downloaded || marked ? "btn-secondary" : "btn-primary"}
                 onClick={() => setDownloaded(true)}
               >
-                Download journal (.csv)
+                Download {entry} (.csv)
               </a>
               {!marked && canManage && (
                 <button type="button" className="btn-secondary" disabled={busy !== null} onClick={() => act("prepare")}>
@@ -183,6 +273,7 @@ export default function QuickbooksCloseSteps({
                         <td className="py-1 pr-3 text-body">
                           {l.accountNumber ? <span className="font-mono text-faint mr-2">{l.accountNumber}</span> : null}
                           {l.account.split(":").pop()}
+                          {l.kind === "quickbooks_only" ? <span className="text-faint ml-2">QuickBooks only, emptied</span> : null}
                         </td>
                         <td className="py-1 px-3 text-right font-mono tabular-nums">{l.debitCents ? dollars(l.debitCents) : ""}</td>
                         <td className="py-1 pl-3 text-right font-mono tabular-nums">{l.creditCents ? dollars(l.creditCents) : ""}</td>
@@ -197,15 +288,15 @@ export default function QuickbooksCloseSteps({
       </CloseStep>
 
       <CloseStep
-        n={8}
+        n={first + 1}
         title="Import it into QuickBooks"
         status={marked ? "done" : "review"}
-        statusLabel={marked ? undefined : journal ? "In QuickBooks" : "After step 7"}
+        statusLabel={marked ? undefined : journal ? "In QuickBooks" : `After step ${first}`}
         how={
           <>
-            In QuickBooks: gear icon → Import data → Journal entries, then choose the file from step 7. Check that the
-            total QuickBooks shows matches{journal ? ` ${dollars(journal.totalCents)}` : " the total in step 7"} before
-            you confirm.
+            In QuickBooks: gear icon → Import data → Journal entries, then choose the file from step {first}. Check
+            that the total QuickBooks shows matches{journal ? ` ${dollars(journal.totalCents)}` : ` the total in step ${first}`}{" "}
+            before you confirm.
           </>
         }
       >
@@ -217,7 +308,7 @@ export default function QuickbooksCloseSteps({
       </CloseStep>
 
       <CloseStep
-        n={9}
+        n={first + 2}
         title={`Close ${label} in QuickBooks`}
         status={marked ? "done" : journal ? "todo" : "review"}
         statusLabel={marked ? "Closed" : journal ? undefined : "Not yet"}
@@ -226,7 +317,7 @@ export default function QuickbooksCloseSteps({
             <>{label} is recorded as uploaded and closed in QuickBooks.</>
           ) : (
             <>
-              After the import, set QuickBooks&apos; closing date to the last day of {label} (gear icon → Account and
+              After the import, set QuickBooks&apos; closing date to the last day of {label}{" "}(gear icon → Account and
               settings → Advanced → Close the books), then record it here. Next month&apos;s journal is worked out
               from what you record, so only record it once the import has gone through.
             </>

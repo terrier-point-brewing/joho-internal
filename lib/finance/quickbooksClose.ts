@@ -53,6 +53,19 @@
 // the leftover line. It is equity the business started with, and it goes where
 // QuickBooks keeps exactly that: Opening Balance Equity (GL 3400).
 //
+// ── The starting point ───────────────────────────────────────────────────────
+// "Everything already recorded" needs a first value, and the app cannot read
+// QuickBooks. Through 2026 QuickBooks received only what Ramp's sync sent (card
+// charges and bills), so it does not match the app, and assuming it did would
+// have left every 2026 sale, pay run and depreciation charge out for good.
+//
+// So the first value is QuickBooks' own trial balance at 31 December 2026,
+// exported there and uploaded here. The starting entry is the app's position
+// minus that, and it is imported like any month's. An account QuickBooks has
+// and the app's chart does not is emptied by that entry, under QuickBooks' own
+// name for it. After the import QuickBooks equals the app, whatever Ramp sent
+// and whenever its connection is switched off.
+//
 // ── What is stored ───────────────────────────────────────────────────────────
 // Every entry is stored line by line when it is prepared, and the file a
 // person downloads is that stored entry, not a recomputation. The P&L under a
@@ -64,6 +77,7 @@ import { buildFinancials } from "@/lib/finance/financials/buildFinancials";
 import { aggregateRows } from "@/lib/finance/financials/aggregateRows";
 import type { CoaRecord, ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
 import { fetchCoa, fetchExpenses } from "@/lib/finance/financials/fetchSources";
+import { coaAccountRefsOf } from "@/lib/finance/financials/statementCommon";
 import { fetchInventoryValueSeries } from "@/lib/finance/inventoryRelief";
 import { currentBreweryMonth } from "@/lib/utils/datetime";
 import { monthsThroughPeriodEnd } from "@/lib/finance/balances/providers/retainedEarnings";
@@ -76,16 +90,8 @@ type AdminClient = SupabaseClient;
 /** How far back a month closed here but not in QuickBooks is still chased. */
 export const QUICKBOOKS_CLOSE_LOOKBACK_DAYS = 62;
 
-/**
- * The first month that goes to QuickBooks as an uploaded journal. Every month
- * before it reached QuickBooks through Ramp's own sync, line by line, so a
- * journal for one of those would enter the same spending a second time. The
- * journal is refused for them, not merely discouraged.
- */
+/** The first ordinary month that goes to QuickBooks as an uploaded journal. */
 export const QUICKBOOKS_UPLOAD_FIRST_PERIOD = "2027-01-31";
-
-/** The first day whose spending is no longer Ramp's to send. */
-export const QUICKBOOKS_UPLOAD_FIRST_DAY = `${QUICKBOOKS_UPLOAD_FIRST_PERIOD.slice(0, 8)}01`;
 
 /** The year the app's books begin; the P&L running total is summed from here. */
 export const FIRST_BOOK_YEAR = 2026;
@@ -129,8 +135,19 @@ export function isIncomeStatementSection(section: string): boolean {
   return INCOME_STATEMENT_SECTIONS.has(section);
 }
 
+/**
+ * Does this month have something to upload? The starting month and every month
+ * after it. Earlier months are inside the starting entry: it is taken from
+ * QuickBooks' own balances at the end of the starting month, so everything
+ * before then is already counted, once.
+ */
 export function closesByUpload(periodEnd: string): boolean {
-  return periodEnd >= QUICKBOOKS_UPLOAD_FIRST_PERIOD;
+  return periodEnd >= BASELINE_PERIOD;
+}
+
+/** The month whose upload is the starting entry and not a month's catch-up. */
+export function isStartingPeriod(periodEnd: string): boolean {
+  return periodEnd === BASELINE_PERIOD;
 }
 
 export function previousPeriodEnd(periodEnd: string): string {
@@ -139,19 +156,23 @@ export function previousPeriodEnd(periodEnd: string): string {
   return monthEnd(prev);
 }
 
-/** The month whose close is the baseline: the last one Ramp's sync carried. */
+/** The starting month: QuickBooks is brought level with the app as of its last day. */
 export const BASELINE_PERIOD = previousPeriodEnd(QUICKBOOKS_UPLOAD_FIRST_PERIOD);
+
+export function journalKindFor(periodEnd: string): JournalKind {
+  return isStartingPeriod(periodEnd) ? "baseline" : "month";
+}
 
 export type JournalKind = "baseline" | "month";
 export type JournalStatus = "prepared" | "uploaded" | "voided";
 
 export interface JournalLine {
-  /** null on the balancing line, which belongs to no account in the app's chart. */
+  /** null on the balancing line and on a QuickBooks-only line: neither is an account in the app's chart. */
   coaId: string | null;
   /** Full QuickBooks account path, "Parent:Child", as the chart was uploaded. */
   account: string;
   accountNumber: string | null;
-  kind: "pl" | "balance_sheet" | "balancing";
+  kind: "pl" | "balance_sheet" | "balancing" | "quickbooks_only";
   /**
    * The amount in the app's own convention (income and assets positive, costs
    * and liabilities negative). This is what the next catch-up subtracts.
@@ -216,6 +237,8 @@ export function buildCatchUpJournal(input: {
   /** Unplaced P&L money already inside recorded entries' balancing figures. */
   recordedUnmappedCents?: number;
   accounts: AccountRef[];
+  /** Starting entry only: lines that empty accounts QuickBooks has and the chart does not. */
+  quickbooksOnly?: JournalLine[];
 }): Journal {
   const byId = new Map(input.accounts.map((a) => [a.id, a]));
   const lines: JournalLine[] = [];
@@ -240,6 +263,7 @@ export function buildCatchUpJournal(input: {
     });
   }
 
+  lines.push(...(input.quickbooksOnly ?? []));
   lines.sort((a, b) => (a.accountNumber ?? "~").localeCompare(b.accountNumber ?? "~") || a.account.localeCompare(b.account));
 
   const debits = lines.reduce((sum, l) => sum + l.debitCents, 0);
@@ -277,6 +301,148 @@ export function sumRecorded(lines: Pick<JournalLine, "coaId" | "signedCents">[])
     if (l.coaId) out.set(l.coaId, (out.get(l.coaId) ?? 0) + l.signedCents);
   }
   return out;
+}
+
+// ── QuickBooks' trial balance ────────────────────────────────────────────────
+
+/** One account as QuickBooks reported it. Exactly one of the two sides is non-zero, or neither. */
+export interface TrialBalanceRow {
+  name: string;
+  accountNumber: string | null;
+  debitCents: number;
+  creditCents: number;
+}
+
+/** A reported account after matching to the chart. */
+export interface TrialBalanceLine extends TrialBalanceRow {
+  /** The chart account it is, or null when the chart has none. */
+  coaId: string | null;
+  /** Its balance in the app's convention; 0 when unmatched or ignored. */
+  signedCents: number;
+  /** Matched, and deliberately left alone: retained earnings and suspense, which the entry never posts to. */
+  ignored: boolean;
+}
+
+function splitCsvRow(row: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < row.length; i++) {
+    const ch = row[i];
+    if (quoted) {
+      if (ch === '"' && row[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { cells.push(cell.trim()); cell = ""; }
+    else cell += ch;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+/** "$1,234.56", "(1,234.56)", "-12" -> cents; "" -> 0; anything else -> null. */
+function moneyCents(cell: string): number | null {
+  const t = cell.replace(/[$,\s]/g, "");
+  if (t === "") return 0;
+  const negative = /^\(.*\)$/.test(t) || t.startsWith("-");
+  const digits = t.replace(/[()\-]/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(digits)) return null;
+  const cents = Math.round(Number(digits) * 100);
+  return negative ? -cents : cents;
+}
+
+/**
+ * Reads QuickBooks' Trial Balance report as exported to CSV: a few title rows,
+ * then one row per account as name, debit, credit, then a total. Rows that are
+ * not an account with an amount (titles, the column header, the total, the
+ * footer) are skipped rather than guessed at.
+ *
+ * Throws, in words a bookkeeper can act on, when the file is not that report:
+ * no account rows, or debits that do not equal credits.
+ */
+export function parseTrialBalance(csv: string): TrialBalanceRow[] {
+  const rows: TrialBalanceRow[] = [];
+  for (const raw of csv.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const cells = splitCsvRow(raw);
+    if (cells.length < 3) continue;
+    const label = cells[0];
+    if (label === "" || /^total\b/i.test(label)) continue;
+    const debit = moneyCents(cells[1]);
+    const credit = moneyCents(cells[2]);
+    if (debit === null || credit === null) continue;
+    if (debit === 0 && credit === 0 && cells[1] === "" && cells[2] === "") continue;
+    const numbered = /^(\d{3,6})\s+(.+)$/.exec(label);
+    // A negative figure in a column is a balance on the other side.
+    const net = debit - credit;
+    rows.push({
+      name: (numbered ? numbered[2] : label).trim(),
+      accountNumber: numbered ? numbered[1] : null,
+      debitCents: net > 0 ? net : 0,
+      creditCents: net < 0 ? -net : 0,
+    });
+  }
+  if (rows.length === 0) {
+    throw new Error("No accounts were found in that file. Export the Trial Balance report from QuickBooks as CSV and upload that.");
+  }
+  const debits = rows.reduce((sum, r) => sum + r.debitCents, 0);
+  const credits = rows.reduce((sum, r) => sum + r.creditCents, 0);
+  if (debits !== credits) {
+    throw new Error(
+      `That file's debits (${(debits / 100).toFixed(2)}) and credits (${(credits / 100).toFixed(2)}) are not equal, so it is not a complete trial balance. Export it again without filters.`,
+    );
+  }
+  return rows;
+}
+
+/**
+ * Matches each reported account to the chart: by account number, then by full
+ * name, then by the last part of the name when only one chart account has it.
+ * `leaveAlone` are chart accounts the entry never posts to.
+ */
+export function matchTrialBalance(rows: TrialBalanceRow[], accounts: AccountRef[], leaveAlone: Set<string>): TrialBalanceLine[] {
+  const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
+  const leaf = (v: string) => norm(v.split(":").pop() ?? v);
+  const byNumber = new Map(accounts.filter((a) => a.accountNumber).map((a) => [a.accountNumber as string, a]));
+  const byName = new Map(accounts.map((a) => [norm(a.accountName), a]));
+  const byLeaf = new Map<string, AccountRef[]>();
+  for (const a of accounts) byLeaf.set(leaf(a.accountName), [...(byLeaf.get(leaf(a.accountName)) ?? []), a]);
+
+  return rows.map((row) => {
+    const leafHits = byLeaf.get(leaf(row.name)) ?? [];
+    const account = (row.accountNumber ? byNumber.get(row.accountNumber) : undefined) ?? byName.get(norm(row.name)) ?? (leafHits.length === 1 ? leafHits[0] : undefined);
+    if (!account) return { ...row, coaId: null, signedCents: 0, ignored: false };
+    if (leaveAlone.has(account.id)) return { ...row, coaId: account.id, signedCents: 0, ignored: true };
+    const net = row.debitCents - row.creditCents;
+    // A debit balance is positive on a balance-sheet account and negative (a cost) on a P&L one.
+    const signedCents = isIncomeStatementSection(account.statementSection) ? -net : net;
+    return { ...row, coaId: account.id, signedCents: signedCents === 0 ? 0 : signedCents, ignored: false };
+  });
+}
+
+/** What QuickBooks holds, by chart account, from a matched trial balance. */
+export function trialBalanceRecorded(lines: TrialBalanceLine[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const l of lines) {
+    if (!l.coaId || l.ignored || l.signedCents === 0) continue;
+    out.set(l.coaId, (out.get(l.coaId) ?? 0) + l.signedCents);
+  }
+  return out;
+}
+
+/** The lines that empty accounts QuickBooks has and the chart does not: each balance, reversed. */
+export function quickbooksOnlyLines(lines: TrialBalanceLine[]): JournalLine[] {
+  return lines
+    .filter((l) => !l.coaId && (l.debitCents !== 0 || l.creditCents !== 0))
+    .map((l) => ({
+      coaId: null,
+      account: l.name,
+      accountNumber: l.accountNumber,
+      kind: "quickbooks_only" as const,
+      signedCents: l.creditCents - l.debitCents,
+      debitCents: l.creditCents,
+      creditCents: l.debitCents,
+    }));
 }
 
 function csvCell(value: string): string {
@@ -514,14 +680,68 @@ function toLine(r: LineRow): JournalLine {
   };
 }
 
-/** Signed amounts by account across every entry that counts as recorded: the baseline and each uploaded month. */
+export interface StoredTrialBalance {
+  periodEnd: string;
+  fileName: string | null;
+  uploadedAt: string;
+  lines: TrialBalanceLine[];
+}
+
+/** QuickBooks' trial balance at the starting month, if one has been uploaded. */
+export async function readTrialBalance(admin: AdminClient): Promise<StoredTrialBalance | null> {
+  const { data, error } = await admin
+    .from("quickbooks_trial_balances")
+    .select("period_end, file_name, uploaded_at, lines")
+    .eq("period_end", BASELINE_PERIOD)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const row = data as { period_end: string; file_name: string | null; uploaded_at: string; lines: TrialBalanceLine[] };
+  return { periodEnd: row.period_end, fileName: row.file_name, uploadedAt: row.uploaded_at, lines: row.lines ?? [] };
+}
+
+/** The chart as the journal sees it, without building a statement. */
+export async function loadAccounts(admin: AdminClient): Promise<AccountRef[]> {
+  return coaAccountRefsOf(await fetchCoa(admin));
+}
+
+/**
+ * Stores QuickBooks' trial balance as the starting point, matched to the chart
+ * as it is now. Replaces an earlier upload, and throws away a starting entry
+ * drafted from it: that draft was measured against figures that have just gone.
+ */
+export async function saveTrialBalance(admin: AdminClient, csv: string, fileName: string | null, actorId: string): Promise<StoredTrialBalance> {
+  const [accounts, retained] = await Promise.all([loadAccounts(admin), retainedEarningsAccounts(admin)]);
+  const suspense = accounts.find((a) => a.accountNumber === SUSPENSE_ACCOUNT_NUMBER);
+  if (suspense) retained.add(suspense.id);
+  const lines = matchTrialBalance(parseTrialBalance(csv), accounts, retained);
+
+  const { error } = await admin
+    .from("quickbooks_trial_balances")
+    .upsert({ period_end: BASELINE_PERIOD, file_name: fileName, lines, uploaded_by: actorId, uploaded_at: new Date().toISOString() }, { onConflict: "period_end" });
+  if (error) throw new Error(error.message);
+
+  const { error: clearError } = await admin.from("quickbooks_journals").delete().eq("period_end", BASELINE_PERIOD).eq("kind", "baseline").eq("status", "prepared");
+  if (clearError) throw new Error(clearError.message);
+  return (await readTrialBalance(admin))!;
+}
+
+/**
+ * Signed amounts by account for everything QuickBooks holds: its own trial
+ * balance at the starting month, plus every entry uploaded since (the starting
+ * entry included).
+ */
 export async function loadRecorded(admin: AdminClient): Promise<{ byAccount: Map<string, number>; unmappedCents: number }> {
-  const { data: journals, error } = await admin.from("quickbooks_journals").select("id, unmapped_cents").eq("status", "uploaded");
+  const [{ data: journals, error }, trialBalance] = await Promise.all([
+    admin.from("quickbooks_journals").select("id, unmapped_cents").eq("status", "uploaded"),
+    readTrialBalance(admin),
+  ]);
   if (error) throw new Error(error.message);
   const rows = (journals ?? []) as { id: string; unmapped_cents: number }[];
   const ids = rows.map((j) => j.id);
   const unmappedCents = rows.reduce((sum, j) => sum + j.unmapped_cents, 0);
-  if (ids.length === 0) return { byAccount: new Map(), unmappedCents };
+  const held = trialBalance ? trialBalanceRecorded(trialBalance.lines) : new Map<string, number>();
+  if (ids.length === 0) return { byAccount: held, unmappedCents };
   // A handful of entries a year, so one `.in()` stays far below the URL limit
   // that makes long id lists need chunking.
   const { data: lines, error: lineError } = await admin
@@ -531,12 +751,13 @@ export async function loadRecorded(admin: AdminClient): Promise<{ byAccount: Map
     .limit(20000);
   if (lineError) throw new Error(lineError.message);
   const byAccount = sumRecorded(((lines ?? []) as { chart_of_accounts_id: string | null; signed_cents: number }[]).map((l) => ({ coaId: l.chart_of_accounts_id, signedCents: l.signed_cents })));
+  for (const [coaId, cents] of held) byAccount.set(coaId, (byAccount.get(coaId) ?? 0) + cents);
   return { byAccount, unmappedCents };
 }
 
-/** Month-ends that have an uploaded month entry. */
+/** Month-ends whose entry is recorded as uploaded: the starting month's and each month's since. */
 export async function loadUploadedPeriods(admin: AdminClient): Promise<Set<string>> {
-  const { data, error } = await admin.from("quickbooks_journals").select("period_end").eq("kind", "month").eq("status", "uploaded");
+  const { data, error } = await admin.from("quickbooks_journals").select("period_end").eq("status", "uploaded");
   if (error) throw new Error(error.message);
   return new Set(((data ?? []) as { period_end: string }[]).map((r) => r.period_end));
 }
@@ -559,7 +780,7 @@ export async function readJournal(admin: AdminClient, periodEnd: string, kind: J
   if (lineError) throw new Error(lineError.message);
   const lines = ((lineRows ?? []) as LineRow[])
     .map(toLine)
-    .sort((a, b) => Number(a.kind === "balancing") - Number(b.kind === "balancing") || (a.accountNumber ?? "~").localeCompare(b.accountNumber ?? "~") || a.account.localeCompare(b.account));
+    .sort((a, b) => Number(a.kind === "balancing") - Number(b.kind === "balancing") || Number(a.kind === "quickbooks_only") - Number(b.kind === "quickbooks_only") || (a.accountNumber ?? "~").localeCompare(b.accountNumber ?? "~") || a.account.localeCompare(b.account));
 
   let uploadedByEmail: string | null = null;
   if (row.uploaded_by) {
@@ -636,23 +857,29 @@ async function storeJournal(admin: AdminClient, journal: Journal, status: Journa
 }
 
 /**
- * Takes the baseline if there is none: where every account stood at the end of
- * the last month Ramp's sync carried. It is recorded, not uploaded -- it stands
- * for what QuickBooks is taken to hold already -- and every later entry is
- * measured from it.
+ * Builds the starting entry: the app's position at the end of the starting
+ * month, minus what QuickBooks' own trial balance says it holds, plus a line
+ * emptying each account QuickBooks has and the chart does not. Stored as the
+ * draft to download. Throws when no trial balance has been uploaded.
  */
-export async function ensureBaseline(admin: AdminClient, actorId: string): Promise<void> {
-  const { data, error } = await admin.from("quickbooks_journals").select("id").eq("kind", "baseline").eq("status", "uploaded").limit(1);
-  if (error) throw new Error(error.message);
-  if ((data ?? []).length > 0) return;
+export async function prepareStartingEntry(admin: AdminClient, actorId: string): Promise<Journal> {
+  const trialBalance = await readTrialBalance(admin);
+  if (!trialBalance) throw new Error("Upload QuickBooks' trial balance first.");
   const { standing, accounts } = await loadStanding(admin, BASELINE_PERIOD);
-  const journal = buildCatchUpJournal({ periodEnd: BASELINE_PERIOD, kind: "baseline", standing, recorded: new Map(), accounts });
-  await storeJournal(admin, journal, "uploaded", actorId);
+  const journal = buildCatchUpJournal({
+    periodEnd: BASELINE_PERIOD,
+    kind: "baseline",
+    standing,
+    recorded: trialBalanceRecorded(trialBalance.lines),
+    accounts,
+    quickbooksOnly: quickbooksOnlyLines(trialBalance.lines),
+  });
+  await storeJournal(admin, journal, "prepared", actorId);
+  return journal;
 }
 
 /** Builds the month's catch-up entry from the books as they stand now and stores it as the draft to download. */
 export async function prepareJournal(admin: AdminClient, periodEnd: string, actorId: string): Promise<Journal> {
-  await ensureBaseline(admin, actorId);
   const [{ standing, accounts }, recorded] = await Promise.all([loadStanding(admin, periodEnd), loadRecorded(admin)]);
   const journal = buildCatchUpJournal({ periodEnd, kind: "month", standing, recorded: recorded.byAccount, recordedUnmappedCents: recorded.unmappedCents, accounts });
   // New money with no account has no line to go on; storing the entry without

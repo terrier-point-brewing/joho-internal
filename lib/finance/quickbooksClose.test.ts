@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
 import {
+  isStartingPeriod,
+  journalKindFor,
+  matchTrialBalance,
+  parseTrialBalance,
+  quickbooksOnlyLines,
+  trialBalanceRecorded,
   openingInventoryCents,
   payrollEarnedBy,
   slicesTotal,
@@ -140,10 +146,14 @@ describe("which months are owed", () => {
     expect(quickbooksCloseDue([closed("2027-01-31"), closed("2027-02-28")], new Set(["2027-01-31"]), "2027-03-21")).toEqual(["2027-02-28"]);
   });
 
-  it("never asks for a month Ramp's sync already carried, which a journal would double count", () => {
-    expect(closesByUpload("2026-12-31")).toBe(false);
-    expect(closesByUpload("2027-01-31")).toBe(true);
-    expect(quickbooksCloseDue([closed("2026-11-30"), closed("2026-12-31")], new Set(), "2027-01-10")).toEqual([]);
+  it("starts at the starting month: it is owed, and nothing before it ever is", () => {
+    expect(closesByUpload("2026-11-30")).toBe(false);
+    expect(closesByUpload("2026-12-31")).toBe(true);
+    expect(isStartingPeriod("2026-12-31")).toBe(true);
+    expect(isStartingPeriod("2027-01-31")).toBe(false);
+    expect(journalKindFor("2026-12-31")).toBe("baseline");
+    expect(journalKindFor("2027-01-31")).toBe("month");
+    expect(quickbooksCloseDue([closed("2026-11-30"), closed("2026-12-31")], new Set(), "2027-01-10")).toEqual(["2026-12-31"]);
   });
 
   it("drops a month reopened here", () => {
@@ -154,9 +164,11 @@ describe("which months are owed", () => {
 
   it("makes entries go in order", () => {
     const here = new Set(["2026-12-31", "2027-01-31", "2027-02-28", "2027-03-31"]);
-    expect(earlierMonthOwed("2027-03-31", here, new Set(["2027-01-31"]))).toBe("2027-02-28");
-    expect(earlierMonthOwed("2027-03-31", here, new Set(["2027-01-31", "2027-02-28"]))).toBeNull();
-    expect(earlierMonthOwed("2027-01-31", here, new Set())).toBeNull();
+    expect(earlierMonthOwed("2027-03-31", here, new Set(["2026-12-31", "2027-01-31"]))).toBe("2027-02-28");
+    expect(earlierMonthOwed("2027-03-31", here, new Set(["2026-12-31", "2027-01-31", "2027-02-28"]))).toBeNull();
+    // The starting entry comes before the first month.
+    expect(earlierMonthOwed("2027-01-31", here, new Set())).toBe("2026-12-31");
+    expect(earlierMonthOwed("2026-12-31", here, new Set())).toBeNull();
     expect(previousPeriodEnd("2027-03-31")).toBe("2027-02-28");
     expect(previousPeriodEnd("2027-01-31")).toBe("2026-12-31");
   });
@@ -258,5 +270,104 @@ describe("which months are owed", () => {
     expect(openingInventoryCents(series, "2026-08")).toBe(3000000);
     expect(openingInventoryCents(series, "2026-11")).toBe(3500000);
     expect(openingInventoryCents(series, "2026-06")).toBe(0);
+  });
+});
+
+describe("QuickBooks' trial balance as the starting point", () => {
+  const accounts = [
+    { id: "chase", accountName: "Cash & Bank Accounts:Chase Operating Account", accountNumber: "1020", statementSection: "assets" },
+    { id: "sales", accountName: "Revenue:Taproom Sales", accountNumber: "4010", statementSection: "revenue" },
+    { id: "wages", accountName: "Payroll:Wages", accountNumber: "6110", statementSection: "expenses" },
+    { id: "card", accountName: "Credit Cards:Ramp Card", accountNumber: "2110", statementSection: "liabilities" },
+    { id: "retained", accountName: "Retained Earnings", accountNumber: "3300", statementSection: "equity" },
+    { id: "suspense", accountName: "Suspense", accountNumber: "2900", statementSection: "liabilities" },
+  ];
+  const file = [
+    "Terrier Point Brewing",
+    "Trial Balance",
+    '"As of December 31, 2026"',
+    "",
+    ",Debit,Credit",
+    '1020 Cash & Bank Accounts:Chase Operating Account,"$1,500.00",',
+    "Ramp Card,,300.00",
+    "6110 Payroll:Wages,800.00,",
+    "Revenue:Taproom Sales,,1900.00",
+    "Uncategorized Expense,100.00,",
+    "Retained Earnings,,200.00",
+    '"TOTAL","$2,400.00","$2,400.00"',
+    "",
+    '"Monday, Jan 4, 2027 09:15:02 AM GMT-5 - Accrual Basis"',
+  ].join("\r\n");
+
+  it("reads the account rows and nothing else", () => {
+    const rows = parseTrialBalance(file);
+    expect(rows.map((r) => r.name)).toEqual([
+      "Cash & Bank Accounts:Chase Operating Account",
+      "Ramp Card",
+      "Payroll:Wages",
+      "Revenue:Taproom Sales",
+      "Uncategorized Expense",
+      "Retained Earnings",
+    ]);
+    expect(rows[0]).toMatchObject({ accountNumber: "1020", debitCents: 150000, creditCents: 0 });
+    expect(rows[1]).toMatchObject({ accountNumber: null, debitCents: 0, creditCents: 30000 });
+  });
+
+  it("refuses a file that is not a trial balance", () => {
+    expect(() => parseTrialBalance("Date,Name,Memo\n1/1/2027,Bob,hello")).toThrow(/No accounts were found/);
+    expect(() => parseTrialBalance(",Debit,Credit\nCash,100.00,\nSales,,90.00")).toThrow(/not equal/);
+  });
+
+  it("turns a negative figure into a balance on the other side", () => {
+    const rows = parseTrialBalance(",Debit,Credit\nCash,(50.00),\nSales,,-50.00");
+    expect(rows[0]).toMatchObject({ debitCents: 0, creditCents: 5000 });
+    expect(rows[1]).toMatchObject({ debitCents: 5000, creditCents: 0 });
+  });
+
+  const matched = () => matchTrialBalance(parseTrialBalance(file), accounts, new Set(["retained", "suspense"]));
+
+  it("matches by number, then full name, then a unique last part, in the app's signs", () => {
+    const by = new Map(matched().map((l) => [l.name, l]));
+    expect(by.get("Cash & Bank Accounts:Chase Operating Account")).toMatchObject({ coaId: "chase", signedCents: 150000 });
+    expect(by.get("Ramp Card")).toMatchObject({ coaId: "card", signedCents: -30000 });
+    expect(by.get("Payroll:Wages")).toMatchObject({ coaId: "wages", signedCents: -80000 });
+    expect(by.get("Revenue:Taproom Sales")).toMatchObject({ coaId: "sales", signedCents: 190000 });
+    expect(by.get("Uncategorized Expense")).toMatchObject({ coaId: null, signedCents: 0, ignored: false });
+    expect(by.get("Retained Earnings")).toMatchObject({ coaId: "retained", signedCents: 0, ignored: true });
+    expect(trialBalanceRecorded(matched()).has("retained")).toBe(false);
+  });
+
+  it("builds a starting entry that takes QuickBooks from its own balances to the app's, and empties what the app has no account for", () => {
+    const standing = { byAccount: new Map([["chase", 150000], ["card", -50000], ["wages", -120000], ["sales", 220000]]), unmappedCents: 0 };
+    const journal = buildCatchUpJournal({
+      periodEnd: "2026-12-31",
+      kind: "baseline",
+      standing,
+      recorded: trialBalanceRecorded(matched()),
+      accounts,
+      quickbooksOnly: quickbooksOnlyLines(matched()),
+    });
+    const line = (id: string | null, name?: string) => journal.lines.find((l) => (id ? l.coaId === id : l.account === name));
+    expect(line("chase")).toBeUndefined(); // already right in QuickBooks
+    expect(line("card")).toMatchObject({ creditCents: 20000 });
+    expect(line("wages")).toMatchObject({ debitCents: 40000 });
+    expect(line("sales")).toMatchObject({ creditCents: 30000 });
+    expect(line(null, "Uncategorized Expense")).toMatchObject({ kind: "quickbooks_only", creditCents: 10000, debitCents: 0 });
+    // Debits 400.00, credits 600.00: the 200.00 QuickBooks holds in retained earnings, which the entry leaves alone.
+    expect(line(null, "Suspense")).toMatchObject({ kind: "balancing", debitCents: 20000 });
+    const debits = journal.lines.reduce((s, l) => s + l.debitCents, 0);
+    const credits = journal.lines.reduce((s, l) => s + l.creditCents, 0);
+    expect(debits).toBe(credits);
+  });
+
+  it("measures the next month from the trial balance plus the starting entry", () => {
+    const standingDec = { byAccount: new Map([["chase", 150000], ["wages", -120000]]), unmappedCents: 0 };
+    const start = buildCatchUpJournal({ periodEnd: "2026-12-31", kind: "baseline", standing: standingDec, recorded: trialBalanceRecorded(matched()), accounts });
+    const held = trialBalanceRecorded(matched());
+    for (const [id, cents] of sumRecorded(start.lines)) held.set(id, (held.get(id) ?? 0) + cents);
+    expect(held.get("chase")).toBe(150000);
+    expect(held.get("wages")).toBe(-120000);
+    expect(held.get("card") ?? 0).toBe(0);
+    expect(held.get("sales") ?? 0).toBe(0);
   });
 });
