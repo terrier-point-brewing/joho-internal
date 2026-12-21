@@ -27,8 +27,8 @@ export const ROLE_BUNDLES: Record<UserRole, ScopeGrants> = {
     "production.settings": "operate",
     // Square Item Mappings. When a new beer is brewed, keeping Square and the
     // app catalog in step is the taproom manager's job, not the brewer's —
-    // so manager can read and edit mappings. `operate`, not `manage`:
-    // "Refresh from Square" stays behind finance.transactions:manage.
+    // so manager can read and edit mappings, and press "Refresh from Square"
+    // (POST finance/sync-catalog opens for catalog:operate).
     catalog: "operate",
     // No finance key of any kind. The tax grant that used to sit here was
     // unreachable — every tax screen lives under /finance, which manager

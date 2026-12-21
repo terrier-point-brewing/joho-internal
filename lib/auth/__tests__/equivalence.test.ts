@@ -29,16 +29,18 @@ describe("legacy role <-> scoped permission equivalence", () => {
   // intentionalChange rows were dropped (59 -> 55). The five Gusto routes
   // (gusto-report GET/POST, recompute-splits, payroll-department-mappings
   // GET/PUT) were raised to payrollManage on 2026-12-20 — Gusto information is
-  // Finance and Admin only — so manager loses all five (55 -> 60).
+  // Finance and Admin only — so manager loses all five (55 -> 60). POST
+  // finance/sync-catalog ("Refresh from Square") was lowered to catalogOperate
+  // on 2026-12-21 so brewer and manager can press it without an admin (60 -> 61).
   //
   // This count is the whole point of the fixture: a bundle edit that moves any
   // (route, role) answer WITHOUT a recorded reason fails here rather than
   // shipping as silent drift.
-  it("fixture has exactly 216 rows, 60 with an intentional change, every reason non-empty", () => {
+  it("fixture has exactly 216 rows, 61 with an intentional change, every reason non-empty", () => {
     expect(LEGACY_MATRIX).toHaveLength(216);
 
     const changed = LEGACY_MATRIX.filter((row) => row.intentionalChange);
-    expect(changed).toHaveLength(60);
+    expect(changed).toHaveLength(61);
 
     for (const row of changed) {
       expect(row.intentionalChange!.reason.trim().length).toBeGreaterThan(0);
