@@ -88,12 +88,12 @@ export default function MappingGrid({
 }) {
   const { data, isLoading, isFetching, error } = useSquareMappingGridQuery();
   const qc = useQueryClient();
-  // "Refresh from Square" posts to /api/finance/sync-catalog, which is gated
-  // finance.transactions:manage — a different domain from the `catalog` scope
-  // that opens this screen. Holding one does not imply the other, so the
-  // button is hidden rather than left to 403 on click.
+  // "Refresh from Square" posts to /api/finance/sync-catalog, which opens for
+  // catalog:operate (whoever can edit these mappings) or, for the finance
+  // controller, finance.transactions:manage. Mirror that gate exactly, so the
+  // button is hidden rather than left to 403 on click for a read-only viewer.
   const { can } = usePermissions();
-  const canSyncCatalog = can(CAP.financeTransactionsManage);
+  const canSyncCatalog = can(CAP.catalogOperate) || can(CAP.financeTransactionsManage);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   /**
