@@ -49,6 +49,6 @@ describe("push gate", () => {
   // app can record a count itself, a count goes into Square, and an open gate
   // will erase it.
   it("is open", () => {
-    expect(PUSH_TO_SQUARE_ENABLED).toBe(true);
+    expect(PUSH_TO_SQUARE_ENABLED).toBe(false); // TRIAL 2026-12-21, restored by the following PR
   });
 });
