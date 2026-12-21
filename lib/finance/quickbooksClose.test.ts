@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
 import {
+  openingInventoryCents,
   payrollEarnedBy,
   slicesTotal,
   BALANCING_ACCOUNT_NAME,
@@ -246,5 +247,16 @@ describe("which months are owed", () => {
     });
     expect(journal.lines).toHaveLength(2);
     expect(journal.lines[1]).toMatchObject({ account: "Suspense", accountNumber: "2900", kind: "balancing", coaId: null, creditCents: 5000 });
+  });
+
+  it("counts each shelf's first-ever value as opening stock, once it has been valued", () => {
+    const series: { valueByMonth: Record<string, number> }[] = [
+      { valueByMonth: { "2026-07": 3000000, "2026-08": 3100000 } },
+      { valueByMonth: { "2026-09": 500000 } },
+      { valueByMonth: {} },
+    ];
+    expect(openingInventoryCents(series, "2026-08")).toBe(3000000);
+    expect(openingInventoryCents(series, "2026-11")).toBe(3500000);
+    expect(openingInventoryCents(series, "2026-06")).toBe(0);
   });
 });

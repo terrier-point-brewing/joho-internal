@@ -45,6 +45,14 @@
 // (GL 2330): the cost already in the P&L through the month, from pay runs
 // dated after it. The leftover line is then only the balancing difference.
 //
+// ── Stock that was on the shelves when tracking began ────────────────────────
+// The first value a shelf ever had is an opening balance, not a month's cost:
+// the P&L leaves it out, and the app's retained earnings absorbs it so its own
+// balance sheet ties. The entry carries the P&L and not retained earnings, so
+// that value ($35,887.33, the July 2026 shelves) had no other side and sat on
+// the leftover line. It is equity the business started with, and it goes where
+// QuickBooks keeps exactly that: Opening Balance Equity (GL 3400).
+//
 // ── What is stored ───────────────────────────────────────────────────────────
 // Every entry is stored line by line when it is prepared, and the file a
 // person downloads is that stored entry, not a recomputation. The P&L under a
@@ -56,6 +64,8 @@ import { buildFinancials } from "@/lib/finance/financials/buildFinancials";
 import { aggregateRows } from "@/lib/finance/financials/aggregateRows";
 import type { CoaRecord, ExpenseRecord } from "@/lib/finance/financials/aggregateRows";
 import { fetchCoa, fetchExpenses } from "@/lib/finance/financials/fetchSources";
+import { fetchInventoryValueSeries } from "@/lib/finance/inventoryRelief";
+import { currentBreweryMonth } from "@/lib/utils/datetime";
 import { monthsThroughPeriodEnd } from "@/lib/finance/balances/providers/retainedEarnings";
 import { fetchBalances } from "@/lib/finance/balances/snapshot";
 import { debitCredit } from "@/lib/finance/export/postings";
@@ -93,6 +103,22 @@ export const BALANCING_ACCOUNT_NAME = "Suspense";
 
 /** Wages and payroll taxes earned by month end and paid after it. Under Payroll Liabilities (2300). */
 export const ACCRUED_WAGES_ACCOUNT_NUMBER = "2330";
+
+/** Where stock already on the shelves when tracking began is recognised. Already in QuickBooks' chart. */
+export const OPENING_BALANCE_EQUITY_ACCOUNT_NUMBER = "3400";
+
+/**
+ * The value each shelf had the first month it was ever valued, for shelves
+ * first valued by `month`. Positive: an asset the business already owned.
+ */
+export function openingInventoryCents(series: { valueByMonth: Record<string, number> }[], month: string): number {
+  let total = 0;
+  for (const s of series) {
+    const first = Object.keys(s.valueByMonth).sort()[0];
+    if (first && first <= month) total += s.valueByMonth[first];
+  }
+  return total;
+}
 
 /** How far past a month end a pay run that began inside it can be dated. A pay period plus the wait for payday is under a month; this is double that. */
 const PAY_RUN_LOOKAHEAD_DAYS = 62;
@@ -438,6 +464,14 @@ export async function loadStanding(admin: AdminClient, periodEnd: string): Promi
     if (skip.has(coaId)) continue;
     const cents = byMonth[month] ?? 0;
     if (cents !== 0) byAccount.set(coaId, (byAccount.get(coaId) ?? 0) + cents);
+  }
+
+  // Opening stock, on top of whatever Opening Balance Equity already holds.
+  // Equity is negative in this convention, so an asset brought in counts down.
+  const openingEquity = accounts.find((a) => a.accountNumber === OPENING_BALANCE_EQUITY_ACCOUNT_NUMBER);
+  if (openingEquity) {
+    const opening = openingInventoryCents(await fetchInventoryValueSeries(admin, [month], currentBreweryMonth()), month);
+    if (opening !== 0) byAccount.set(openingEquity.id, (byAccount.get(openingEquity.id) ?? 0) - opening);
   }
 
   return { standing: { byAccount, unmappedCents }, accounts };
