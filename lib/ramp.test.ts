@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   extractGlAccount,
+  extractGlCodingSource,
+  billLinesForUpdate,
+  getRampGlAccounts,
+  getRampToken,
+  RAMP_WRITE_SCOPES,
   toRampDatetime,
   normalizeCounterparty,
   getRampAccountBalanceHistory,
@@ -223,5 +228,147 @@ describe("getRampAccountBalanceHistory", () => {
     expect(await getRampAccountBalanceHistory("acct-1", "2026-07-25", "2026-07-31")).toEqual([
       { date: "2026-07-31", balance_cents: 0, currency_code: "USD" },
     ]);
+  });
+});
+
+describe("extractGlCodingSource", () => {
+  const gl = (source: unknown) => ({ id: "opt-1", name: "Supplies", external_code: "5240", category_info: { type: "GL_ACCOUNT" }, source });
+
+  it("reads who coded the GL selection, upper-cased", () => {
+    expect(extractGlCodingSource({ line_items: [{ accounting_field_selections: [gl({ type: "MANUAL" })] }] })).toBe("MANUAL");
+    expect(extractGlCodingSource({ accounting_field_selections: [gl({ type: "workflow" })] })).toBe("WORKFLOW");
+  });
+
+  it("ignores the source on a selection that is not the GL account", () => {
+    const vendor = { id: "v-1", name: "Amazon", category_info: { type: "MERCHANT" }, source: { type: "WORKFLOW" } };
+    expect(extractGlCodingSource({ accounting_field_selections: [vendor], line_items: [{ accounting_field_selections: [gl({ type: "MANUAL" })] }] })).toBe("MANUAL");
+  });
+
+  it("is null when Ramp gives no source, and when nothing is coded", () => {
+    expect(extractGlCodingSource({ accounting_field_selections: [gl(null)] })).toBeNull();
+    expect(extractGlCodingSource({ accounting_field_selections: [gl(undefined)] })).toBeNull();
+    expect(extractGlCodingSource({ accounting_field_selections: [] })).toBeNull();
+    expect(extractGlCodingSource(null)).toBeNull();
+  });
+});
+
+describe("getRampGlAccounts", () => {
+  beforeEach(() => {
+    process.env.RAMP_CLIENT_ID = "id";
+    process.env.RAMP_CLIENT_SECRET = "secret";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Shaped from the live /accounting/accounts payload.
+  const account = (over: Record<string, unknown> = {}) => ({
+    id: "1150040086", ramp_id: "fdb2f000-0000-4000-8000-000000000001", code: "1250", name: "Inventory Assets:Work in Process",
+    classification: "ASSET", is_active: true,
+    gl_account_category_info: { name: "Category", id: "QuickbooksCategory", ramp_id: "78cfe176-2ba6-4786-afdf-85e9002ebf23" },
+    ...over,
+  });
+
+  function stubPages(pages: unknown[]) {
+    let i = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).includes("/token")) return { ok: true, json: async () => ({ access_token: "tok", expires_in: 3600 }) };
+      return { ok: true, status: 200, json: async () => pages[i++] };
+    }));
+  }
+
+  it("keeps both ids, the account number and the field ids, across pages", async () => {
+    stubPages([
+      { data: [account()], page: { next: "https://api.ramp.com/developer/v1/accounting/accounts?start=x" } },
+      { data: [account({ id: "1150040087", ramp_id: "r-2", code: "", is_active: false, gl_account_category_info: null })], page: { next: null } },
+    ]);
+    expect(await getRampGlAccounts()).toEqual([
+      {
+        ramp_id: "fdb2f000-0000-4000-8000-000000000001", external_id: "1150040086", code: "1250", name: "Inventory Assets:Work in Process",
+        classification: "ASSET", is_active: true, field_ramp_id: "78cfe176-2ba6-4786-afdf-85e9002ebf23", field_external_id: "QuickbooksCategory",
+      },
+      {
+        ramp_id: "r-2", external_id: "1150040087", code: null, name: "Inventory Assets:Work in Process",
+        classification: "ASSET", is_active: false, field_ramp_id: null, field_external_id: null,
+      },
+    ]);
+  });
+
+  it("drops an account missing either id, since nothing could code to it", async () => {
+    stubPages([{ data: [account({ ramp_id: null }), account({ id: "" }), account()], page: { next: null } }]);
+    expect(await getRampGlAccounts()).toHaveLength(1);
+  });
+
+  it("treats a missing is_active as active", async () => {
+    stubPages([{ data: [account({ is_active: undefined })], page: { next: null } }]);
+    expect((await getRampGlAccounts())[0].is_active).toBe(true);
+  });
+});
+
+describe("getRampToken with write scopes", () => {
+  beforeEach(() => {
+    process.env.RAMP_CLIENT_ID = "id";
+    process.env.RAMP_CLIENT_SECRET = "secret";
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Ramp issues a token WITHOUT a scope the app lacks rather than refusing, so
+  // the gap would otherwise only surface later as a bare 403 on the write.
+  it("refuses a token that came back without a requested write scope", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ access_token: "tok", expires_in: 3600, scope: "accounting:write" }) })));
+    await expect(getRampToken(RAMP_WRITE_SCOPES)).rejects.toThrow(/not been granted transactions:write, bills:write, reimbursements:write/);
+  });
+
+  it("asks for the write scopes on their own token and caches it apart from the read token", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: URLSearchParams }) => {
+      const scope = init.body.get("scope") ?? "";
+      bodies.push(scope);
+      return { ok: true, json: async () => ({ access_token: `tok:${scope.split(" ")[0]}`, expires_in: 3600, scope }) };
+    }));
+    expect(await getRampToken(RAMP_WRITE_SCOPES)).toBe("tok:accounting:write");
+    expect(await getRampToken(RAMP_WRITE_SCOPES)).toBe("tok:accounting:write");
+    expect(bodies.filter((b) => b === RAMP_WRITE_SCOPES)).toHaveLength(1);
+    expect(await getRampToken()).not.toBe("tok:accounting:write");
+  });
+});
+
+describe("billLinesForUpdate", () => {
+  // Shaped from a live bill line.
+  const rawLine = (over: Record<string, unknown> = {}) => ({
+    id: "019fe9e5-0d35", memo: "Rent", purchase_order_line_item_id: null,
+    amount: { amount: 669000, currency_code: "USD", minor_unit_conversion_rate: 100 },
+    accounting_field_selections: [
+      { id: "opt-1", external_id: "1150040043", name: "Rent", category_info: { type: "GL_ACCOUNT", external_id: "QuickbooksCategory", name: "Category" } },
+      { id: "opt-2", external_id: "true", name: "true", category_info: { type: "BILLABLE", external_id: "QuickbooksBillable", name: "Billable" } },
+    ],
+    ...over,
+  });
+
+  // Ramp returns cents and takes dollars back. Sending 669000 would bill $669,000.
+  it("sends the amount back in dollars and every selection by QuickBooks' ids", () => {
+    expect(billLinesForUpdate([rawLine()])).toEqual({
+      lines: [{
+        id: "019fe9e5-0d35", amount: "6690.00", memo: "Rent",
+        accounting_field_selections: [
+          { field_external_id: "QuickbooksCategory", field_option_external_id: "1150040043" },
+          { field_external_id: "QuickbooksBillable", field_option_external_id: "true" },
+        ],
+      }],
+    });
+    expect(billLinesForUpdate([rawLine({ amount: { amount: 4647, minor_unit_conversion_rate: 100 }, memo: "" })])).toMatchObject({ lines: [{ amount: "46.47", memo: "" }] });
+  });
+
+  it("keeps a purchase-order link when the line has one", () => {
+    expect(billLinesForUpdate([rawLine({ purchase_order_line_item_id: "po-1" })])).toMatchObject({ lines: [{ purchase_order_line_item_id: "po-1" }] });
+  });
+
+  // The update replaces every line, so a line that cannot be reproduced exactly
+  // must stop the edit rather than be sent back incomplete.
+  it("refuses the whole bill when a line cannot be sent back unchanged", () => {
+    expect(billLinesForUpdate([rawLine(), rawLine({ id: null })])).toEqual({ unsendable: "line 2 has no id" });
+    expect(billLinesForUpdate([rawLine({ amount: null })])).toEqual({ unsendable: "line 1 has no amount" });
+    const freeText = { id: "x", name: "PO 44", external_id: null, category_info: { type: "OTHER", external_id: "CustomNote", name: "Note" } };
+    expect(billLinesForUpdate([rawLine({ accounting_field_selections: [freeText] })])).toEqual({
+      unsendable: 'line 1 has a "Note" field this app cannot send back unchanged',
+    });
   });
 });

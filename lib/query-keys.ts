@@ -128,6 +128,8 @@ export const queryKeys = {
     balanceSourcesLive: () => ["finance", "balance-sources-live"] as const,
     /** Possible duplicates across feeds, pending and reviewed (Finance > Transactions > Duplicates). */
     duplicates: () => ["finance", "duplicates"] as const,
+    /** The Review queue: Ramp rows waiting on a category, a send to QuickBooks or a payment (Finance > Transactions > Review). */
+    review: () => ["finance", "review"] as const,
     /** Month-end close tasks + closed status for one period_end. */
     balanceClose: (periodEnd: string) => ["finance", "balance-close", periodEnd] as const,
     /** Which ended months are still open. Shares the balance-close prefix so anything that refreshes a close refreshes this. */

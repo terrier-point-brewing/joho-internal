@@ -9,7 +9,7 @@
  */
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { RampTransaction, RampBill, RampReimbursement } from "@/lib/ramp";
-import { extractGlAccount, normalizeCounterparty } from "@/lib/ramp";
+import { extractGlAccount, extractGlCodingSource, normalizeCounterparty } from "@/lib/ramp";
 import { chunk } from "@/lib/utils/chunk";
 import {
   dollarsToCents,
@@ -78,6 +78,8 @@ export function rampTxnToExpenseRecord(txn: RampTransaction): ExpenseRecord {
     qb_synced_at:          txn.qb_synced_at,
     qb_remote_id:          null,
     ramp_original_transaction_id: txn.original_transaction_id || null,
+    ramp_line_item_id:     null,
+    ramp_coding_source:    txn.gl_account ? txn.gl_coding_source : null,
   };
 }
 
@@ -150,6 +152,8 @@ export function rampBillToExpenseRecords(bill: RampBill): ExpenseRecord[] {
       external_account_id:   null,
       external_account_name: null,
       external_account_code: null,
+      ramp_line_item_id:     null,
+      ramp_coding_source:    null,
     }];
   }
 
@@ -163,6 +167,12 @@ export function rampBillToExpenseRecords(bill: RampBill): ExpenseRecord[] {
       external_account_id:   gl?.id ?? null,
       external_account_name: gl?.name ?? null,
       external_account_code: gl?.external_id ?? null,
+      // The row is still keyed by line INDEX, as it always has been; the id is
+      // carried beside it for the day a line is coded from here.
+      ramp_line_item_id:     li.id,
+      // Ramp reports no source on a bill line, so this is null in practice. It
+      // is read rather than hard-coded so it fills in if Ramp starts saying.
+      ramp_coding_source:    gl ? extractGlCodingSource({ accounting_field_selections: li.accounting_field_selections }) : null,
     };
   });
 }
@@ -258,6 +268,11 @@ export function rampReimbursementToExpenseRecord(r: RampReimbursement): ExpenseR
     qb_sync_status:        r.sync_status,
     qb_synced_at:          null,
     qb_remote_id:          null,
+    ramp_line_item_id:     null,
+    ramp_coding_source:    gl ? extractGlCodingSource({
+      accounting_field_selections: r.accounting_field_selections,
+      line_items: r.line_items,
+    }) : null,
   };
 }
 
