@@ -46,7 +46,7 @@ describe("checklists", () => {
 
   it("collects the sources a set of checklists claims", () => {
     expect(claimedSources(["taproom_manager"])).toEqual(
-      new Set(["payroll-hours", "square-open-shifts", "shipments-reconcile", "square-setup", "cash-deposit"]),
+      new Set(["payroll-hours", "square-open-shifts", "shipments-reconcile", "square-setup", "square-link-faults", "cash-deposit"]),
     );
     expect(claimedSources([])).toEqual(new Set());
   });

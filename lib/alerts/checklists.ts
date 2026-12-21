@@ -117,9 +117,9 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
       {
         key: "square-setup",
         title: "Set up new beers in Square",
-        summary: "Every beer the brewery has made has its items in Square, linked here.",
+        summary: "Every beer the brewery has made has its items in Square, linked here, and no link is pointing somewhere it should not.",
         external: SQUARE_ITEMS,
-        sources: ["square-setup"],
+        sources: ["square-setup", "square-link-faults"],
       },
       {
         key: "cash",

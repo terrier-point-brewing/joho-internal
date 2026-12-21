@@ -70,6 +70,7 @@ export const queryKeys = {
     recipeSquareLinks:    () => ["production", "recipe-square-links"] as const,
     squareMappingGrid:    () => ["production", "square-mapping-grid"] as const,
     squareSetup:          () => ["production", "square-setup"] as const,
+    squareLinkHealth:     () => ["production", "square-link-health"] as const,
     packagingVariations:  () => ["production", "packaging-variations"] as const,
     recipePackagingVariations: () => ["production", "recipe-packaging-variations"] as const,
     demandCalendar:       () => ["production", "demand-calendar"] as const,

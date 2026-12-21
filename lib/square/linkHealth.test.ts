@@ -121,3 +121,65 @@ describe("findDeadLinks", () => {
     await expect(findDeadLinks(failing)).rejects.toThrow("boom");
   });
 });
+
+// ── selectLinkFindings ────────────────────────────────────────────────────────
+
+import { selectLinkFindings, type HealthItem, type HealthLink, type HealthVariation } from "./linkHealth";
+
+describe("selectLinkFindings", () => {
+  const items: HealthItem[] = [
+    { id: "i-live", item_name: "Vienna Lager (Keg)", category_name: "Kegs", is_archived: false, is_deleted: false },
+    { id: "i-arch", item_name: "Winter Porter", category_name: "Draft", is_archived: true, is_deleted: false },
+    { id: "i-flight", item_name: "Beer Flight", category_name: "Draft", is_archived: false, is_deleted: false },
+    { id: "i-merch", item_name: "Hat", category_name: "Merch", is_archived: false, is_deleted: false },
+  ];
+  const v = (id: string, item: string, name: string, over: Partial<HealthVariation> = {}): HealthVariation =>
+    ({ square_variation_id: id, variation_name: name, is_deleted: false, stockable: true, excluded: false, catalog_item_id: item, ...over });
+  const variations = [
+    v("half", "i-live", "1/2 Keg"),
+    v("sixth", "i-live", "1/6 Keg"),
+    v("wp", "i-arch", "Draft"),
+    v("flight", "i-flight", "Flight"),
+    v("flight-pour", "i-flight", "Taster", { stockable: false }),
+    v("hat", "i-merch", "One size"),
+  ];
+  const l = (id: string, recipe: string, sq: string, over: Partial<HealthLink> = {}): HealthLink =>
+    ({ id, recipe_id: recipe, packaging: "keg", variation_id: `pv-${id}`, item_name: "Vienna Lager (Keg)", variation_name: "1/2 Keg", square_variation_id: sq, ...over });
+  const names = new Map([["vienna", "Vienna Lager"], ["marzen", "Märzen"], ["wp", "Winter Porter"]]);
+  const base = { variations, items, beerNameById: names, declared: new Set<string>(), retired: new Set<string>() };
+
+  it("flags a link to an archived item, unless the beer is retired", () => {
+    const links = [l("a", "wp", "wp", { packaging: "draft", variation_id: null, item_name: "Winter Porter", variation_name: "Draft" })];
+    expect(selectLinkFindings({ ...base, links }).archived).toEqual([
+      { linkId: "a", recipeId: "wp", beer: "Winter Porter", packaging: "draft", squareName: "Winter Porter · Draft" },
+    ]);
+    expect(selectLinkFindings({ ...base, links, retired: new Set(["wp"]) }).archived).toEqual([]);
+  });
+
+  it("flags two packagings of one beer on one button until it is declared", () => {
+    const links = [l("a", "vienna", "half"), l("b", "vienna", "half")];
+    expect(selectLinkFindings({ ...base, links }).undeclared).toEqual([
+      { recipeId: "vienna", beer: "Vienna Lager", squareName: "Vienna Lager (Keg) · 1/2 Keg", packagings: 2 },
+    ]);
+    expect(selectLinkFindings({ ...base, links, declared: new Set(["vienna\thalf"]) }).undeclared).toEqual([]);
+  });
+
+  it("lists a button shared by two beers as a question, not a fault", () => {
+    const found = selectLinkFindings({ ...base, links: [l("a", "vienna", "half"), l("b", "marzen", "half")] });
+    expect(found.crossRecipe).toEqual([{ squareVariationId: "half", squareName: "Vienna Lager (Keg) · 1/2 Keg", beers: ["Märzen", "Vienna Lager"] }]);
+    expect(found.undeclared).toEqual([]);
+  });
+
+  it("lists live beer items nothing is linked to, by their stock variations only", () => {
+    const found = selectLinkFindings({ ...base, links: [l("a", "vienna", "half")] });
+    expect(found.unlinked).toEqual([
+      { itemName: "Beer Flight", category: "Draft", variations: ["Flight"] },
+      { itemName: "Vienna Lager (Keg)", category: "Kegs", variations: ["1/6 Keg"] },
+    ]);
+  });
+
+  it("is silent when everything is in order", () => {
+    const links = [l("a", "vienna", "half"), l("b", "vienna", "sixth"), l("c", "marzen", "flight")];
+    expect(selectLinkFindings({ ...base, links })).toEqual({ archived: [], undeclared: [], crossRecipe: [], unlinked: [] });
+  });
+});

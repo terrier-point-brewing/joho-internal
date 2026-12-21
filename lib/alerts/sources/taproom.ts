@@ -6,6 +6,7 @@ import { CAP } from "@/lib/auth/capabilities";
 import { squareLocationId, squarePostAll } from "@/lib/square/client";
 import { cashAttention, loadCashDeposits } from "@/lib/taproom/cashDeposits";
 import { loadSquareSetup } from "@/lib/production/squareSetupData";
+import { findLinkFindings } from "@/lib/square/linkHealth";
 import type { AlertItem, AlertSource } from "../types";
 import { agedSeverity, dollars, isoDate, periodLabel, shortDate } from "./helpers";
 
@@ -180,4 +181,37 @@ function list(labels: string[]): string {
   return unique.length > 4 ? `${unique.slice(0, 4).join(", ")} and ${unique.length - 4} more` : unique.join(", ");
 }
 
-export const TAPROOM_SOURCES: AlertSource[] = [payrollHours, openShifts, cashDeposit, squareSetup];
+// ── Square links that are quietly wrong ──────────────────────────────────────
+// Not dead links (Settings reports those): links that still resolve but cannot
+// be doing what anyone meant. See the notes in lib/square/linkHealth.ts for
+// which checks are faults, and why the judgement calls stay off this list.
+
+export const squareLinkFaults: AlertSource = {
+  key: "square-link-faults",
+  label: "Square links to fix",
+  section: "taproom",
+  href: "/settings/catalog",
+  requires: CAP.catalogOperate,
+  async load(admin) {
+    const found = await findLinkFindings(admin);
+    const href = (beer: string) => `/settings/catalog?q=${encodeURIComponent(beer)}`;
+    return [
+      ...found.archived.map((a): AlertItem => ({
+        key: `square-archived:${a.linkId}`,
+        title: `${a.beer} is linked to an archived Square item`,
+        detail: `${a.squareName} is archived in Square, so it cannot be sold and its count means nothing. Link the ${a.packaging} to the item in use, or un-archive it in Square.`,
+        href: href(a.beer),
+        severity: "info",
+      })),
+      ...found.undeclared.map((u): AlertItem => ({
+        key: `square-undeclared:${u.recipeId}:${u.squareName}`,
+        title: `${u.beer}: ${u.packagings} packagings sell from one Square button`,
+        detail: `${u.squareName} is linked from ${u.packagings} packagings and nothing says that is intended, so a sale cannot tell which one to take stock from. Open one and choose to move it or to sell both from the same button.`,
+        href: href(u.beer),
+        severity: "info",
+      })),
+    ];
+  },
+};
+
+export const TAPROOM_SOURCES: AlertSource[] = [payrollHours, openShifts, cashDeposit, squareSetup, squareLinkFaults];
