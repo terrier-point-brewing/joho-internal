@@ -55,7 +55,7 @@ function OutstandingCell({ data }: { data: CloseTasksResponse }) {
   // outstanding balance does, so it is counted in the same cell and links to
   // where it is answered.
   const duplicatesLine = duplicates > 0 && (
-    <Link href="/finance/transactions/duplicates" className="block text-body hover:text-accent">
+    <Link href="/finance/transactions/review?view=duplicates" className="block text-body hover:text-accent">
       {duplicates} possible duplicate{duplicates === 1 ? "" : "s"} to review
     </Link>
   );

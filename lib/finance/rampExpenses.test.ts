@@ -18,6 +18,7 @@ function txn(over: Partial<RampTransaction> = {}): RampTransaction {
     sync_status: "SYNCED",
     qb_synced_at: "2026-06-16T02:00:00Z",
     gl_account: { id: "gl-1", external_id: "6000", name: "Meals & Entertainment" },
+    gl_coding_source: "MANUAL",
     original_transaction_id: null,
     card_holder: { first_name: "Sam", last_name: "Doe", department_name: "Ops", user_id: "u1" },
     ...over,
@@ -36,8 +37,8 @@ function bill(over: Partial<RampBill> = {}): RampBill {
     sync_status: "BILL_SYNCED", approval_status: "APPROVED", remote_id: "qb-bill-9",
     payment_method: "CHECK", payment_transaction_ids: [], payment_sent_on: null,
     line_items: [
-      { amount: 100.00, memo: "malt", accounting_field_selections: [glSelection("COGS:Raw Materials", "5110")] },
-      { amount: 30.44,  memo: "freight", accounting_field_selections: [glSelection("COGS:Freight", "5120")] },
+      { id: "line-a", amount: 100.00, memo: "malt", accounting_field_selections: [glSelection("COGS:Raw Materials", "5110")] },
+      { id: "line-b", amount: 30.44,  memo: "freight", accounting_field_selections: [glSelection("COGS:Freight", "5120")] },
     ],
     ...over,
   };
@@ -74,6 +75,31 @@ describe("rampBillToExpenseRecords", () => {
     const recs = rampBillToExpenseRecords(bill({ line_items: [] }));
     expect(recs).toHaveLength(1);
     expect(recs[0]).toMatchObject({ source_transaction_id: "b1:0", amount_cents: -13044, external_account_id: null });
+    expect(recs[0]).toMatchObject({ ramp_line_item_id: null, ramp_coding_source: null });
+  });
+
+  // Ramp's bill update replaces every line and keeps a line's identity only when
+  // its own id comes back. The row key stays the line INDEX; the id rides beside it.
+  it("carries each line's Ramp id, and no coding source because Ramp gives none on a bill", () => {
+    const recs = rampBillToExpenseRecords(bill());
+    expect(recs.map((r) => [r.source_transaction_id, r.ramp_line_item_id])).toEqual([["b1:0", "line-a"], ["b1:1", "line-b"]]);
+    expect(recs.map((r) => r.ramp_coding_source)).toEqual([null, null]);
+  });
+
+  it("reads a coding source off a bill line if Ramp ever sends one", () => {
+    const line = { id: "line-a", amount: 130.44, memo: "malt", accounting_field_selections: [{ ...glSelection("COGS:Raw Materials", "5110"), source: { type: "workflow" } }] };
+    expect(rampBillToExpenseRecords(bill({ line_items: [line] }))[0].ramp_coding_source).toBe("WORKFLOW");
+  });
+});
+
+describe("rampTxnToExpenseRecord coding source", () => {
+  it("records who chose the category in Ramp", () => {
+    expect(rampTxnToExpenseRecord(txn())).toMatchObject({ ramp_coding_source: "MANUAL", ramp_line_item_id: null });
+    expect(rampTxnToExpenseRecord(txn({ gl_coding_source: "WORKFLOW" })).ramp_coding_source).toBe("WORKFLOW");
+  });
+
+  it("has no source when the transaction is uncoded", () => {
+    expect(rampTxnToExpenseRecord(txn({ gl_account: null, gl_coding_source: "MANUAL" })).ramp_coding_source).toBeNull();
   });
 });
 
