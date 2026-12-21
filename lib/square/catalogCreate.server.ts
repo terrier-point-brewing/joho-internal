@@ -8,6 +8,7 @@ import { squareGetAll, squarePost } from "./client";
 import { CREATE_IN_SQUARE_ENABLED } from "./createGate";
 import { buildCreatePlan, learnShapes, nameClashes, type CreatePlan, type PriceOverrides, type SqItem } from "./catalogCreate";
 import { syncSquareCatalog } from "./syncCatalog";
+import { applyGlDefaultRulesToNewVariations } from "@/lib/finance/glDefaultRules";
 import { loadSquareSetup } from "@/lib/production/squareSetupData";
 import type { PendingBeer } from "@/lib/production/squareSetup";
 
@@ -68,6 +69,8 @@ export async function previewCreateInSquare(db: SupabaseClient, recipeId: string
 export interface CreateResult {
   created: { itemName: string; squareItemId: string }[];
   linked: number;
+  /** New variations given their category's standing sales account. */
+  accountsApplied: number;
   /** Set when the items were created but something after that did not finish. */
   warning?: string;
 }
@@ -100,13 +103,24 @@ export async function createInSquare(
   const realId = new Map((res.id_mappings ?? []).map((m) => [m.client_object_id ?? "", m.object_id ?? ""]));
 
   const created = plan.items.map((i) => ({ itemName: i.itemName, squareItemId: realId.get(i.tempId) ?? "" }));
-  const result: CreateResult = { created, linked: 0 };
+  const result: CreateResult = { created, linked: 0, accountsApplied: 0 };
+  let accountsError: string | undefined;
 
   // From here the items exist. Nothing below may throw that fact away: a
   // failure is reported as a warning, and step 3's exact-name match will offer
   // the same links on the next visit.
   try {
-    await syncSquareCatalog(db, { onlyItemIds: created.map((c) => c.squareItemId).filter(Boolean) });
+    const sync = await syncSquareCatalog(db, { onlyItemIds: created.map((c) => c.squareItemId).filter(Boolean) });
+
+    // A variation the mirror has just seen for the first time takes the standing
+    // GL default for its category, exactly as it would after "Refresh from
+    // Square". Without this the new beer's sales have no revenue account: the
+    // first trial (Oatmeal Stout draft, 2026-12-21) created five variations and
+    // all five arrived unmapped, because only the full sync route applied the
+    // rules. Non-fatal, like there: the items exist either way.
+    const defaults = await applyGlDefaultRulesToNewVariations(db, sync.insertedVariationIds);
+    result.accountsApplied = defaults.applied;
+    if (defaults.error) accountsError = defaults.error;
 
     for (const slot of beer.missing) {
       if (slot.match || !slot.templateName) continue;
@@ -137,6 +151,9 @@ export async function createInSquare(
       });
       if (error) throw new Error(error.message);
       result.linked++;
+    }
+    if (accountsError) {
+      result.warning = `Created and linked, but the sales accounts could not be set (${accountsError}). Set them under Finance.`;
     }
   } catch (e) {
     result.warning =
