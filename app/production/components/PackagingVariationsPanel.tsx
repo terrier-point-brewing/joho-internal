@@ -21,6 +21,7 @@ import {
   sortVariationsForDisplay,
 } from "@/lib/production/packagingVariations";
 import BulkCanVariationModal from "./BulkCanVariationModal";
+import { deriveVariationName } from "@/lib/production/variationNaming";
 import { usePermissions } from "@/lib/hooks/useUserRole";
 import { CAP } from "@/lib/auth/capabilities";
 
@@ -33,7 +34,6 @@ const EMPTY_FORM = {
   label_id: "",
   partner_id: "",
   breaks_into_variation_id: "",
-  name: "",
   is_labeled: false,
 };
 
@@ -83,7 +83,26 @@ export default function PackagingVariationsPanel() {
   const [submitting,  setSubmitting]  = useState(false);
   const [error,       setError]       = useState<string | null>(null);
 
-  const containerType = containers.find((c) => c.id === form.container_id)?.type ?? null;
+  const formContainer = containers.find((c) => c.id === form.container_id) ?? null;
+  const containerType = formContainer?.type ?? null;
+  // What the server will call it. An edit that leaves container, label and
+  // format alone keeps the name the variation already has (the route does the
+  // same), so an older hand-typed name is not shown as about to change.
+  const editingVariation = editingId ? variations.find((v) => v.id === editingId) ?? null : null;
+  const formLabelId = form.is_labeled ? (form.label_id || null) : null;
+  const identityUnchanged = !!editingVariation &&
+    editingVariation.container_id === form.container_id &&
+    (editingVariation.label_id ?? null) === formLabelId &&
+    editingVariation.format === form.format;
+  const previewName = identityUnchanged
+    ? editingVariation!.name
+    : formContainer
+      ? deriveVariationName({
+          container: formContainer,
+          labelName: formLabelId ? labels.find((l) => l.id === formLabelId)?.name ?? null : null,
+          format: form.format,
+        })
+      : "";
   const isKeg = containerType === "keg";
 
   // Partner options derived from the loaded variations (avoids showing partners with no records)
@@ -136,7 +155,6 @@ export default function PackagingVariationsPanel() {
       label_id: v.label_id ?? "",
       partner_id: v.partner_id ?? "",
       breaks_into_variation_id: v.breaks_into_variation_id ?? "",
-      name: v.name,
       is_labeled: !!v.label_id,
     });
     setEditingId(v.id);
@@ -188,7 +206,6 @@ export default function PackagingVariationsPanel() {
         label_id: form.is_labeled ? (form.label_id || null) : null,
         partner_id: form.partner_id || null,
         breaks_into_variation_id: form.breaks_into_variation_id || null,
-        name: form.name,
       };
       const res = editingId
         ? await fetch(`/api/production/packaging-variations/${editingId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
@@ -318,8 +335,10 @@ export default function PackagingVariationsPanel() {
       {showModal && (
         <Modal title={editingId ? "Edit Variation" : "New Variation"} onClose={() => setShowModal(false)}>
           <form onSubmit={handleSubmit} className="space-y-3">
-            <Field label="Name" required>
-              <input className="inp w-full" value={form.name} onChange={(e) => updateForm({ name: e.target.value })} required />
+            {/* The name is derived from container + label + format, by the same
+                function the server uses. It is shown, not typed. */}
+            <Field label="Name" hint="set from the container, label and format">
+              <div className="text-sm text-primary min-h-6 break-words">{previewName || <span className="text-muted">Pick a container</span>}</div>
             </Field>
             <Field label="Container" required>
               <select className="inp w-full" value={form.container_id} onChange={(e) => updateForm({ container_id: e.target.value })} required>
