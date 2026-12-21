@@ -6,6 +6,7 @@ import { buildPayrollPreview } from "@/lib/payroll/previewService";
 import type { DayOverride, TipDayExclusion } from "@/lib/payroll/dailyGrid";
 import type { PayPeriod, PayrollConfig, Employee, PayrollEntry } from "@/lib/payroll/types";
 import { loadPayrollEventTipPayouts } from "@/lib/payroll/eventTipPayouts";
+import { visibleEmployeeIds } from "@/lib/payroll/visibility";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,8 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  try { await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
+  let session;
+  try { session = await requirePermission(CAP.payrollRead); } catch (res) { return res as Response; }
 
   const supabase = await createSupabaseServerClient();
   const { id } = await params;
@@ -74,6 +76,20 @@ export async function GET(
     );
   } catch (err) {
     return apiError(err instanceof Error ? err.message : String(err));
+  }
+
+  // The preview is computed over everyone — a shared tip pool needs all the
+  // hours — then cut down to the people this caller may see. Below
+  // payroll:manage that is their direct reports only, and never the salaried
+  // roster. Pool totals stay: they describe the pool, not a person.
+  const visible = visibleEmployeeIds(session, employees as Employee[]);
+  if (visible) {
+    preview = {
+      ...preview,
+      entries: preview.entries.filter((e) => visible.has(e.employee_id)),
+      employees: preview.employees.filter((e) => visible.has(e.id)),
+      salaried_employees: [],
+    };
   }
 
   return NextResponse.json(preview);

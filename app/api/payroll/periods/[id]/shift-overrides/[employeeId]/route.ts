@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { loadVisibleEmployeeIds } from "@/lib/payroll/visibility";
 import { apiError } from "@/lib/utils/api";
 import { fetchDayGridInputs, computeDailyGrid, bucketViolations, type DayOverride, type TipDayExclusion } from "@/lib/payroll/dailyGrid";
 import type { Employee, PayPeriod, TipPoolFrequency } from "@/lib/payroll/types";
@@ -28,6 +29,12 @@ export async function PUT(
   const { data: period, error: pErr } = await supabase
     .from("pay_periods").select("id, start_date, end_date, status").eq("id", id).single();
   if (pErr || !period) return apiError("Period not found", 404);
+
+  // Below payroll:manage a caller may only correct their own direct reports.
+  let visible: Set<string> | null;
+  try { visible = await loadVisibleEmployeeIds(session, supabase); }
+  catch (err) { return apiError(err); }
+  if (visible && !visible.has(employeeId)) return apiError("Forbidden", 403);
   if (period.status !== "open") {
     return NextResponse.json({ error: "Period is locked" }, { status: 409 });
   }

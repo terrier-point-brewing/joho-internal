@@ -73,6 +73,9 @@ export function computeSnapshotTotals(entries: SnapshotEntry[], baseRateCents: n
 export async function getPriorPeriodComparison(
   sb: SupabaseClient,
   periodId: string,
+  /** Restrict the totals to these employees (a caller below payroll:manage
+   *  compares against their direct reports only); null = everyone. */
+  employeeIds: Set<string> | null = null,
 ): Promise<PriorPeriodComparison> {
   const { data: current, error: cErr } = await sb
     .from("pay_periods")
@@ -95,13 +98,14 @@ export async function getPriorPeriodComparison(
   const [{ data: entryRows }, { data: configRows }] = await Promise.all([
     sb
       .from("payroll_entries")
-      .select("hours_worked, paycheck_tips_cents, cash_tips_cents, reported_cash_tips_cents, bonus_cents")
+      .select("employee_id, hours_worked, paycheck_tips_cents, cash_tips_cents, reported_cash_tips_cents, bonus_cents")
       .eq("pay_period_id", p.id),
     sb.from("payroll_config").select("effective_from, base_rate_cents"),
   ]);
 
   const totals = computeSnapshotTotals(
-    (entryRows ?? []) as SnapshotEntry[],
+    ((entryRows ?? []) as (SnapshotEntry & { employee_id: string })[])
+      .filter((r) => !employeeIds || employeeIds.has(r.employee_id)),
     pickBaseRate((configRows ?? []) as { effective_from: string; base_rate_cents: number }[], p.start_date),
   );
 
