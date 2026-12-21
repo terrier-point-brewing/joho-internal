@@ -181,23 +181,40 @@ export async function fetchInventoryValueSeries(
   const { data, error } = await supabase
     .from("gl_account_balances")
     .select("chart_of_accounts_id, period_end, balance_cents")
-    .in("chart_of_accounts_id", sources.map((s) => s.accountCoaId))
-    .lte("period_end", monthEnd(`${last}-01`));
+    .in("chart_of_accounts_id", sources.map((s) => s.accountCoaId));
   if (error) throw new Error(`Load inventory balances failed: ${error.message}`);
 
+  // Two views of the same rows. `byAccount` is what the caller gets: values
+  // through the window's end. `everStored` is every snapshot the account has,
+  // later ones included, and exists only to answer "is this month after the
+  // last snapshot?" below.
+  //
+  // They were once the same map, cut off at the window's end, and that made a
+  // month BEFORE tracking began look like a month after the last snapshot: no
+  // row at or before March, so March was "not yet snapshotted" and was handed
+  // today's shelf value. Retained earnings asked about March 2026 came back
+  // $34,840 too high. Nothing showed it while those months stayed frozen; a
+  // reopen would have written it in.
+  const windowEnd = monthEnd(`${last}-01`);
   const byAccount = new Map<string, Record<string, number>>();
+  const everStored = new Map<string, Record<string, number>>();
   for (const row of data ?? []) {
+    const id = row.chart_of_accounts_id as string;
     const month = (row.period_end as string).slice(0, 7);
-    const bucket = byAccount.get(row.chart_of_accounts_id as string) ?? {};
+    const all = everStored.get(id) ?? {};
+    all[month] = row.balance_cents as number;
+    everStored.set(id, all);
+    if ((row.period_end as string) > windowEnd) continue;
+    const bucket = byAccount.get(id) ?? {};
     bucket[month] = row.balance_cents as number;
-    byAccount.set(row.chart_of_accounts_id as string, bucket);
+    byAccount.set(id, bucket);
   }
 
   // Today's valuation: one per POOL, shared across accounts on it, fetched
   // only when some account has a month it must stand in for.
   const liveMonths = new Map<string, string[]>();
   for (const s of sources) {
-    liveMonths.set(s.accountCoaId, monthsValuedLive(byAccount.get(s.accountCoaId) ?? {}, months, liveMonth));
+    liveMonths.set(s.accountCoaId, monthsValuedLive(everStored.get(s.accountCoaId) ?? {}, months, liveMonth));
   }
   const liveByPool = new Map<InventoryPool, number>();
   for (const s of sources) {
