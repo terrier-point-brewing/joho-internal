@@ -1,6 +1,6 @@
 // lib/production/squareMappingGrid.test.ts
 import { describe, it, expect } from "vitest";
-import { autoSuggest, deriveColumns, buildGrid } from "./squareMappingGrid";
+import { autoSuggest, templateSuggest, deriveColumns, buildGrid } from "./squareMappingGrid";
 import type { RpvRow, SquareCatalogVariationFlat, LinkRow, IgnoreRow } from "./squareMappingGrid";
 
 // ── autoSuggest ───────────────────────────────────────────────────────────────
@@ -233,5 +233,31 @@ describe("buildGrid ignores", () => {
     const v = rows[0].cells["can|16|4-pack"]!.variations.find((x) => x.variationId === "v1")!;
     expect(v.ignored).toBe(false);
     expect(v.ignoreId).toBeNull();
+  });
+});
+
+// ── templateSuggest ───────────────────────────────────────────────────────────
+
+describe("templateSuggest", () => {
+  const catalog: SquareCatalogVariationFlat[] = [
+    { squareVariationId: "pour", squareItemId: "i1", itemName: "Shadow Forge", variationName: "Draft - 16oz", categoryName: "Draft", volumeFlOzPerUnit: 16 },
+    { squareVariationId: "stock", squareItemId: "i1", itemName: "Shadow Forge", variationName: "Draft", categoryName: "Draft", volumeFlOzPerUnit: null },
+    { squareVariationId: "half", squareItemId: "i2", itemName: "Shadow Forge (Keg)", variationName: "1/2 Keg", categoryName: "Kegs", volumeFlOzPerUnit: null },
+  ];
+
+  it("links a draft item by its stock variation, not a pour", () => {
+    expect(templateSuggest("Shadow Forge", null, "draft", null, catalog)).toMatchObject({
+      squareVariationId: "stock", squareName: "Shadow Forge · Draft", confidence: "high",
+    });
+  });
+
+  it("hands over to the scorer when nothing is named exactly", () => {
+    expect(templateSuggest("Shadow Forge", 992, "keg", "loose", catalog)).toBeNull();
+    expect(templateSuggest("Shadow", 1984, "keg", "loose", catalog)).toBeNull();
+  });
+
+  it("is what the grid suggests for a brand-new beer", () => {
+    const rows = buildGrid([{ id: "r1", beerName: "Shadow Forge" }], deriveColumns([]), [], [], catalog);
+    expect(rows[0].cells.draft!.variations[0].suggestion).toMatchObject({ squareVariationId: "stock", confidence: "high" });
   });
 });

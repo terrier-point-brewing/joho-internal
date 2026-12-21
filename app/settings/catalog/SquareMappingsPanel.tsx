@@ -3,6 +3,7 @@
 import { useState } from "react";
 import MappingGrid from "./MappingGrid";
 import MappingDrawer from "./MappingDrawer";
+import SquareSetupPanel from "./SquareSetupPanel";
 
 // The Square Item Mappings grid + edit drawer, decoupled from any nav shell so it
 // can be mounted under both Production Settings and Taproom Settings without
@@ -12,6 +13,7 @@ export default function SquareMappingsPanel() {
 
   return (
     <div className="mt-4">
+      <SquareSetupPanel onOpenCell={(recipeId, colKey) => setDrawer({ recipeId, colKey })} />
       <MappingGrid onCellClick={(recipeId, colKey) => setDrawer({ recipeId, colKey })} />
 
       {drawer && (

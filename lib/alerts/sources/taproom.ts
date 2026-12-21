@@ -5,6 +5,7 @@
 import { CAP } from "@/lib/auth/capabilities";
 import { squareLocationId, squarePostAll } from "@/lib/square/client";
 import { cashAttention, loadCashDeposits } from "@/lib/taproom/cashDeposits";
+import { loadSquareSetup } from "@/lib/production/squareSetupData";
 import type { AlertItem, AlertSource } from "../types";
 import { agedSeverity, dollars, isoDate, periodLabel, shortDate } from "./helpers";
 
@@ -143,4 +144,40 @@ export const cashDeposit: AlertSource = {
   },
 };
 
-export const TAPROOM_SOURCES: AlertSource[] = [payrollHours, openShifts, cashDeposit];
+// ── Beers to set up in Square ────────────────────────────────────────────────
+// The handover from the brewer to the taproom manager. A beer appears the
+// moment its recipe has a packaging with no Square item behind it, and leaves
+// when the last one is linked or marked as not sold in Square. Nothing is
+// stored: this is the Square Item Mappings grid, read for its gaps.
+
+export const squareSetup: AlertSource = {
+  key: "square-setup",
+  label: "Beers to set up in Square",
+  section: "taproom",
+  href: "/settings/catalog?setup=1",
+  requires: CAP.catalogOperate,
+  async load(admin) {
+    const { pending } = await loadSquareSetup(admin);
+    return pending.map((beer): AlertItem => {
+      const ready = beer.missing.filter((m) => m.hasMatch).length;
+      const toCreate = beer.missing.length - ready;
+      const parts: string[] = [];
+      if (toCreate > 0) parts.push(`${toCreate} to create in Square (${list(beer.missing.filter((m) => !m.hasMatch).map((m) => m.label))})`);
+      if (ready > 0) parts.push(`${ready} already there and waiting for you to confirm the link`);
+      return {
+        key: `square-setup:${beer.recipeId}`,
+        title: toCreate > 0 ? `Set up ${beer.recipeName} in Square` : `Confirm the Square links for ${beer.recipeName}`,
+        detail: `${parts.join("; ")}. Open it for the exact names to type.`,
+        href: `/settings/catalog?setup=1&q=${encodeURIComponent(beer.recipeName)}`,
+        severity: "info",
+      };
+    });
+  },
+};
+
+function list(labels: string[]): string {
+  const unique = [...new Set(labels)];
+  return unique.length > 4 ? `${unique.slice(0, 4).join(", ")} and ${unique.length - 4} more` : unique.join(", ");
+}
+
+export const TAPROOM_SOURCES: AlertSource[] = [payrollHours, openShifts, cashDeposit, squareSetup];

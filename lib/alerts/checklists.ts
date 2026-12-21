@@ -43,6 +43,7 @@ const GUSTO = { label: "Gusto", url: "https://app.gusto.com" };
 const RAMP = { label: "Ramp", url: "https://app.ramp.com" };
 const QUICKBOOKS = { label: "QuickBooks", url: "https://qbo.intuit.com" };
 const SQUARE_TEAM = { label: "Square", url: "https://app.squareup.com/dashboard/team" };
+const SQUARE_ITEMS = { label: "Square", url: "https://app.squareup.com/dashboard/items/library" };
 
 export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
   finance_controller: {
@@ -112,6 +113,13 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
         title: "Clear Export Bay inventory alerts",
         summary: "Every taproom sale matched to the stock it came from.",
         sources: ["shipments-reconcile"],
+      },
+      {
+        key: "square-setup",
+        title: "Set up new beers in Square",
+        summary: "Every beer the brewery has made has its items in Square, linked here.",
+        external: SQUARE_ITEMS,
+        sources: ["square-setup"],
       },
       {
         key: "cash",

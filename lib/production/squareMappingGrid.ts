@@ -1,4 +1,5 @@
 // lib/production/squareMappingGrid.ts
+import { matchTemplate } from "@/lib/square/catalogTemplate";
 
 export const CATEGORY_FOR = {
   draft: "Draft",
@@ -135,6 +136,30 @@ function tokenize(name: string): string[] {
     .toLowerCase()
     .split(/\W+/)
     .filter((t) => t.length > 1 && !STOP_WORDS.has(t));
+}
+
+/**
+ * An item named exactly to the template (lib/square/catalogTemplate.ts) is this
+ * slot's item — no scoring, no guessing, and for a draft item it is the stock
+ * variation rather than whichever pour sorted first. Tried before autoSuggest;
+ * null hands over to it.
+ */
+export function templateSuggest(
+  beerName: string,
+  containerVolumeFlOz: number | null,
+  containerType: "draft" | "keg" | "can",
+  format: string | null,
+  sqVars: SquareCatalogVariationFlat[],
+): Suggestion | null {
+  const hit = matchTemplate(beerName, { packaging: containerType, volumeFlOz: containerVolumeFlOz, format }, sqVars);
+  if (!hit) return null;
+  return {
+    squareCatalogVariationId: null,
+    squareVariationId: hit.squareVariationId,
+    squareItemId: hit.squareItemId,
+    squareName: `${hit.itemName} · ${hit.variationName}`,
+    confidence: "high",
+  };
 }
 
 export function autoSuggest(
@@ -405,7 +430,8 @@ export function buildGrid(
         const ignore = link ? undefined : draftIgnoreByRecipe.get(recipe.id);
         const suggestion = link || ignore
           ? null
-          : autoSuggest(recipe.beerName, null, "draft", null, sqVars);
+          : templateSuggest(recipe.beerName, null, "draft", null, sqVars)
+            ?? autoSuggest(recipe.beerName, null, "draft", null, sqVars);
         cells["draft"] = {
           variations: [
             {
@@ -449,7 +475,12 @@ export function buildGrid(
         const ignore = link ? undefined : ignoreByVariation.get(`${rpv.variationId}::${recipe.id}`);
         const suggestion = link || ignore
           ? null
-          : autoSuggest(recipe.beerName, rpv.volumeFlOz, rpv.containerType, rpv.format, sqVars);
+          // The template names one can variant ("Regular"); with two labels in
+          // the slot it cannot say which label that is, so it stays out of it.
+          : (colRpvs.length === 1 || rpv.containerType === "keg"
+              ? templateSuggest(recipe.beerName, rpv.volumeFlOz, rpv.containerType, rpv.format, sqVars)
+              : null)
+            ?? autoSuggest(recipe.beerName, rpv.volumeFlOz, rpv.containerType, rpv.format, sqVars);
         return {
           variationId: rpv.variationId,
           variationName: rpv.variationName,
