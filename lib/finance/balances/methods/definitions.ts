@@ -831,6 +831,35 @@ const giftCardLiability: BalanceMethod = {
   ],
 };
 
+const cashOnHand: BalanceMethod = {
+  key: "cashOnHand",
+  label: "Cash on hand",
+  kind: "calculation",
+  summary: "Cash taken at the till, less the cash that has been paid into a bank account.",
+  appliesTo: isBank,
+  steps: [
+    {
+      providerKey: "cashTaken",
+      label: "Cash taken at the till",
+      description:
+        "Every cash payment rung up in Square through this month end, counted from the cash part of each receipt so a ticket split between cash and a card adds only its cash. A cash sale is already in your revenue; this is where that money sits until it is banked.",
+      source: "Cash payments on Square orders",
+      direction: "add",
+    },
+    {
+      providerKey: "cashBanked",
+      label: "Cash paid into the bank",
+      description:
+        "Bank lines you have given this account under Finance > Transactions, such as a transfer in from the account the till cash was deposited through. Money arriving at the bank lowers this balance; a withdrawal to top up the float raises it. A transfer left as a plain transfer is not counted, so this balance stays too high until the line is given this account.",
+      source: "Bank lines coded to this account",
+      direction: "subtract",
+    },
+    correctionsStep(
+      "Adjustments entered by hand under Finance > Transactions > Manual Entries, for cash that left the till without touching a bank: a supplier paid in notes, a cash refund, or a count that came up short.",
+    ),
+  ],
+};
+
 export const BUILT_IN_METHODS: BalanceMethod[] = [
   manualEntry,
   transactionPostings,
@@ -839,6 +868,7 @@ export const BUILT_IN_METHODS: BalanceMethod[] = [
   ttbExcisePayable,
   undistributedTips,
   giftCardLiability,
+  cashOnHand,
   accountsReceivable,
   accountsPayable,
   retainedEarnings,

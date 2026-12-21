@@ -23,6 +23,7 @@ import "./squareBalance";
 import "./plaidBalance";
 import "./inventoryOnHand";
 import "./giftCards";
+import "./cashOnHand";
 import "./manualCorrections";
 import "./accumulatedDepreciation";
 import "./prepaidServicePeriods";
