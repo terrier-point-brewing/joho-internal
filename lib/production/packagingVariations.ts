@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PackagingVariationFormat, PackagingVariation } from "@/app/production/types";
 import type { ControlsConfig } from "@/lib/table/types";
+import { deriveVariationName } from "@/lib/production/variationNaming";
 
 export const PACKAGING_VARIATION_SELECT = `
   *,
@@ -115,6 +116,24 @@ export async function computeTotalVolumeFlOz(
   const containerVolume = container?.volume_fl_oz ?? 0;
   const unitsPerPackage = await getUnitsPerPackage(supabase, { format, tray_id, paktech_id });
   return containerVolume * unitsPerPackage;
+}
+
+/**
+ * The derived name for a variation built from these components. The name is
+ * never taken from the client — see lib/production/variationNaming.ts. Returns
+ * null when the container does not exist.
+ */
+export async function resolveVariationName(
+  supabase: SupabaseClient,
+  { container_id, label_id, format }: { container_id: string; label_id: string | null; format: PackagingVariationFormat }
+): Promise<string | null> {
+  const ids = label_id ? [container_id, label_id] : [container_id];
+  const { data } = await supabase.from("packaging_items").select("id, type, name, volume_fl_oz").in("id", ids);
+  const rows = (data ?? []) as { id: string; type: string; name: string; volume_fl_oz: number | null }[];
+  const container = rows.find((r) => r.id === container_id);
+  if (!container) return null;
+  const label = label_id ? rows.find((r) => r.id === label_id) ?? null : null;
+  return deriveVariationName({ container, labelName: label?.name ?? null, format });
 }
 
 export const FORMATS: { value: PackagingVariationFormat; label: string }[] = [

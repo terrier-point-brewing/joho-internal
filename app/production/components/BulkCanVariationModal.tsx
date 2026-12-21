@@ -3,11 +3,10 @@
 import React, { useMemo, useState } from "react";
 import { Modal, Field } from "./shared";
 import { FORMATS, needsPaktech, needsTray, needsBreaksInto, isDuplicateCombo, type VariationCombo } from "@/lib/production/packagingVariations";
-import { buildCanVariationName } from "@/lib/production/bulkCanVariationNaming";
+import { deriveVariationName } from "@/lib/production/variationNaming";
 import type { PackagingItem, PackagingVariation, PackagingVariationFormat, ContractBrewingPartner } from "../types";
 
 interface BaseForm {
-  baseName: string;
   container_id: string;
   lid_id: string;
   is_labeled: boolean;
@@ -16,7 +15,6 @@ interface BaseForm {
 }
 
 const EMPTY_BASE: BaseForm = {
-  baseName: "",
   container_id: "",
   lid_id: "",
   is_labeled: false,
@@ -36,16 +34,14 @@ interface FormatRow {
   breaksInto: string;
 }
 
-function buildRows(base: BaseForm, containerName: string): FormatRow[] {
+// Names are derived from the can, its label and the format — the same function
+// the server uses, so what is previewed here is what gets saved. There is no
+// name to type.
+function buildRows(container: PackagingItem, labelName: string | null): FormatRow[] {
   return FORMATS.map((f) => ({
     format: f.value,
     checked: false,
-    name: buildCanVariationName({
-      baseName: base.baseName,
-      containerName,
-      format: f.value,
-      isLabeled: base.is_labeled,
-    }),
+    name: deriveVariationName({ container, labelName, format: f.value }),
     paktech_id: "",
     tray_id: "",
     breaksInto: "",
@@ -125,7 +121,6 @@ export default function BulkCanVariationModal({
   const container = containers.find((c) => c.id === base.container_id) ?? null;
 
   const baseReady =
-    base.baseName.trim() !== "" &&
     !!base.container_id &&
     !!base.lid_id &&
     (!base.is_labeled || !!base.label_id);
@@ -148,7 +143,8 @@ export default function BulkCanVariationModal({
 
   function goToFormats() {
     if (!container) return;
-    setRows(buildRows(base, container.name));
+    const labelName = base.is_labeled ? labels.find((l) => l.id === base.label_id)?.name ?? null : null;
+    setRows(buildRows(container, labelName));
     setError(null);
     setStep("formats");
   }
@@ -173,7 +169,6 @@ export default function BulkCanVariationModal({
         label_id: base.is_labeled ? (base.label_id || null) : null,
         partner_id: base.partner_id || null,
         breaks_into_variation_id: needsBreaksInto(row.format) ? (row.breaksInto || null) : null,
-        name: row.name,
       }));
       const res = await fetch("/api/production/packaging-variations/bulk", {
         method: "POST",
@@ -194,14 +189,6 @@ export default function BulkCanVariationModal({
     <Modal title="Bulk Create Variations" onClose={onClose} extraWide>
       {step === "base" ? (
         <div className="space-y-3">
-          <Field label="Base Name" required>
-            <input
-              className="inp w-full"
-              value={base.baseName}
-              onChange={(e) => setBase((b) => ({ ...b, baseName: e.target.value }))}
-              placeholder="e.g. CBC Pumpkin Reaper Ale"
-            />
-          </Field>
           <Field label="Container" required>
             <select className="inp w-full" value={base.container_id} onChange={(e) => setBase((b) => ({ ...b, container_id: e.target.value }))}>
               <option value="">Select…</option>
@@ -273,7 +260,7 @@ export default function BulkCanVariationModal({
                         <input type="checkbox" checked={row.checked} onChange={(e) => updateRow(row.format, { checked: e.target.checked })} />
                       </td>
                       <td className="px-3 py-2.5 align-top">
-                        <input className="inp w-full mb-1" value={row.name} onChange={(e) => updateRow(row.format, { name: e.target.value })} />
+                        <div className="text-sm text-primary mb-1 break-words">{row.name}</div>
                         <div className="flex gap-2">
                           {duplicate && (
                             <span className="text-xs px-1.5 py-0.5 rounded border border-line-subtle bg-surface-mid/60 text-muted">Already exists</span>

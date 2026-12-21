@@ -23,6 +23,7 @@ import { usePermissions } from "@/lib/hooks/useUserRole";
 import { CAP } from "@/lib/auth/capabilities";
 import { baseMapOf, lineageAncestors, lineageDescendants, splitBillAgainstBase } from "@/lib/production/recipeLineage";
 import type { ControlsConfig } from "@/lib/table/types";
+import { distinctStyles } from "@/lib/production/recipeNaming";
 import FieldGrid from "@/app/components/ui/FieldGrid";
 
 interface BrewStepTemplateData {
@@ -116,6 +117,8 @@ export default function RecipesTab() {
   const canOperate = can(CAP.recipesOperate);
   const canOperateBrewing = can(CAP.brewingOperate);
   const { data: recipes = [] } = useRecipesQuery();
+  // The style pick list: every style already in use, cleaned and deduped.
+  const styleOptions = useMemo(() => distinctStyles(recipes.map((r) => r.style)), [recipes]);
   const { data: ingredients = [] } = useIngredientsQuery();
   const { data: partners = [] } = useContractPartnersQuery();
   const { data: variations = [] } = usePackagingVariationsQuery();
@@ -945,9 +948,12 @@ export default function RecipesTab() {
             </Field>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Beer Style" hint="the plain style, as printed on the label">
-                <input className="inp" placeholder="e.g. Jasmine Peach Lager" value={form.style}
+              <Field label="Beer Style" hint="pick one already in use, or type a new one">
+                <input className="inp" list="recipe-style-options" placeholder="e.g. Hazy IPA" value={form.style}
                   onChange={(e) => setForm((f) => ({ ...f, style: e.target.value }))} />
+                <datalist id="recipe-style-options">
+                  {styleOptions.map((s) => <option key={s} value={s} />)}
+                </datalist>
               </Field>
               <Field label="ABV (%)">
                 <input type="number" inputMode="decimal" step="0.1" min="0" max="99.9" className="inp" placeholder="e.g. 5.2"

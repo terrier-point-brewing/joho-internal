@@ -10,6 +10,7 @@ import {
   type VariationCombo,
 } from "@/lib/production/packagingVariations";
 import type { PackagingVariationFormat } from "@/app/production/types";
+import { deriveVariationName } from "@/lib/production/variationNaming";
 
 export const dynamic = "force-dynamic";
 
@@ -55,13 +56,37 @@ export async function POST(req: NextRequest) {
   const containerIds = Array.from(new Set(items.map((i) => i.container_id)));
   const { data: containers, error: containersError } = await supabase
     .from("packaging_items")
-    .select("id, type")
+    .select("id, type, name, volume_fl_oz")
     .in("id", containerIds);
   if (containersError) return NextResponse.json({ error: containersError.message }, { status: 500 });
 
   const hasNonCan = !containers || containers.length !== containerIds.length || containers.some((c) => c.type !== "can");
   if (hasNonCan) {
     return NextResponse.json({ error: "every container_id must reference a packaging_items row of type can" }, { status: 400 });
+  }
+
+  // Names are derived, never taken from the request: whatever `name` a client
+  // sent is replaced here, before validation, so the skip report and the insert
+  // both use the name the variation will actually carry.
+  const labelIds = Array.from(new Set(items.map((i) => i.label_id).filter((x): x is string => !!x)));
+  const labelNameById = new Map<string, string>();
+  if (labelIds.length > 0) {
+    const { data: labelRows, error: labelsError } = await supabase
+      .from("packaging_items")
+      .select("id, name")
+      .in("id", labelIds);
+    if (labelsError) return NextResponse.json({ error: labelsError.message }, { status: 500 });
+    for (const l of labelRows ?? []) labelNameById.set(l.id, l.name);
+  }
+  const containerById = new Map((containers ?? []).map((c) => [c.id, c]));
+  for (const item of items) {
+    const container = containerById.get(item.container_id);
+    if (!container || !item.format) continue;
+    item.name = deriveVariationName({
+      container,
+      labelName: item.label_id ? labelNameById.get(item.label_id) ?? null : null,
+      format: item.format,
+    });
   }
 
   const { data: existingRows, error: existingError } = await supabase
