@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { resyncRecipeCommitments } from "@/lib/production/commitments";
+import { resolveRecipeNaming } from "@/lib/production/recipeNaming";
 
 export const dynamic = "force-dynamic";
 
@@ -16,11 +17,15 @@ export async function PATCH(
 
   const { id } = await params;
   const body = await req.json();
-  const { beer_name, style, abv, ibu, partner_id, expected_yield_bbl, days_brewhouse, days_fermenter, days_brite, notes, ingredients: lines } = body;
+  const { abv, ibu, partner_id, expected_yield_bbl, days_brewhouse, days_fermenter, days_brite, notes, ingredients: lines } = body;
+
+  // Cleaned, and unique ignoring case (this recipe excluded from the check).
+  const naming = await resolveRecipeNaming(supabase, { beer_name: body.beer_name, style: body.style, excludeId: id });
+  if (!naming.ok) return NextResponse.json({ error: naming.error }, { status: naming.status });
 
   const updates: Record<string, unknown> = {
-    beer_name,
-    style: style || null,
+    beer_name: naming.beer_name,
+    style: naming.style,
     abv: abv ?? null,
     ibu: ibu ?? null,
     partner_id: partner_id || null,

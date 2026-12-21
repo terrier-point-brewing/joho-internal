@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { PACKAGING_VARIATION_SELECT, validateFormat, validateBreaksInto, computeTotalVolumeFlOz } from "@/lib/production/packagingVariations";
+import { PACKAGING_VARIATION_SELECT, validateFormat, validateBreaksInto, computeTotalVolumeFlOz, resolveVariationName } from "@/lib/production/packagingVariations";
 
 export const dynamic = "force-dynamic";
 
@@ -21,10 +21,12 @@ export async function POST(req: NextRequest) {
 
   const supabase = await createSupabaseServerClient();
   const body = await req.json();
-  const { container_id, format, lid_id, paktech_id, tray_id, label_id, partner_id, name, breaks_into_variation_id } = body;
+  // `name` is not read from the body: a variation's name is derived from its
+  // container, label and format (lib/production/variationNaming.ts).
+  const { container_id, format, lid_id, paktech_id, tray_id, label_id, partner_id, breaks_into_variation_id } = body;
 
-  if (!container_id || !format || !name) {
-    return NextResponse.json({ error: "container_id, format, and name are required" }, { status: 400 });
+  if (!container_id || !format) {
+    return NextResponse.json({ error: "container_id and format are required" }, { status: 400 });
   }
 
   const formatError = validateFormat(format, paktech_id || null, tray_id || null);
@@ -60,6 +62,9 @@ export async function POST(req: NextRequest) {
   const total_volume_fl_oz = await computeTotalVolumeFlOz(supabase, {
     container_id, format, tray_id: tray_id || null, paktech_id: paktech_id || null,
   });
+
+  const name = await resolveVariationName(supabase, { container_id, label_id: label_id || null, format });
+  if (!name) return NextResponse.json({ error: "Could not name this variation: its container was not found" }, { status: 400 });
 
   const { data, error } = await supabase
     .from("packaging_variations")
