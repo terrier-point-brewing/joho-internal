@@ -137,7 +137,7 @@ export const LEGACY_MATRIX: LegacyRow[] = [
   { route: "finance/ramp/transactions", method: "GET", legacy: [], capability: "financeTransactionsManage" },
   { route: "finance/settings/payroll-department-mappings", method: "GET", legacy: ["manager"], capability: "payrollManage", intentionalChange: { manager: false, reason: "Gusto information is Finance and Admin only (2026-12-20): raised to payrollManage, so manager no longer reaches it." } },
   { route: "finance/settings/payroll-department-mappings", method: "PUT", legacy: ["manager"], capability: "payrollManage", intentionalChange: { manager: false, reason: "Gusto information is Finance and Admin only (2026-12-20): raised to payrollManage, so manager no longer reaches it." } },
-  { route: "finance/sync-catalog", method: "POST", legacy: [], capability: "financeTransactionsManage" },
+  { route: "finance/sync-catalog", method: "POST", legacy: [], capability: "catalogOperate", intentionalChange: { brewer: true, manager: true, reason: "Refresh from Square is part of setting up a new beer, which the brewer and taproom manager must finish without an admin; the route opens for catalog:operate, and still for finance.transactions:manage so the finance controller keeps it" } },
   { route: "finance/taxes", method: "GET", legacy: [], capability: "financeStatementsRead" },
   { route: "finance/transactions/auto-map", method: "POST", legacy: [], capability: "financeTransactionsManage" },
   { route: "finance/transactions/line-items", method: "PATCH", legacy: [], capability: "financeTransactionsManage" },

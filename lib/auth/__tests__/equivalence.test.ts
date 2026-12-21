@@ -33,16 +33,18 @@ describe("legacy role <-> scoped permission equivalence", () => {
   // The Export operate/manage split of 2026-12-21 moved it 60 -> 62: the four
   // refund rows went to manage and lost their brewer gain (-4), brewer loses the
   // two write-off rows (+2), gains the two phantom rows (+2) and gains the two
-  // add-a-partner rows (+2). See the fixture header for each.
+  // add-a-partner rows (+2). See the fixture header for each. POST
+  // finance/sync-catalog ("Refresh from Square") was lowered to catalogOperate
+  // the same day so brewer and manager can press it without an admin (62 -> 63).
   //
   // This count is the whole point of the fixture: a bundle edit that moves any
   // (route, role) answer WITHOUT a recorded reason fails here rather than
   // shipping as silent drift.
-  it("fixture has exactly 216 rows, 62 with an intentional change, every reason non-empty", () => {
+  it("fixture has exactly 216 rows, 63 with an intentional change, every reason non-empty", () => {
     expect(LEGACY_MATRIX).toHaveLength(216);
 
     const changed = LEGACY_MATRIX.filter((row) => row.intentionalChange);
-    expect(changed).toHaveLength(62);
+    expect(changed).toHaveLength(63);
 
     for (const row of changed) {
       expect(row.intentionalChange!.reason.trim().length).toBeGreaterThan(0);
