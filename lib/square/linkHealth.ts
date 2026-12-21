@@ -142,6 +142,7 @@ export interface HealthVariation {
 
 export interface HealthItem {
   id: string;
+  square_item_id?: string | null;
   item_name: string;
   category_name: string | null;
   is_archived: boolean | null;
@@ -152,7 +153,9 @@ export interface LinkFindings {
   archived: { linkId: string; recipeId: string; beer: string; packaging: string; squareName: string }[];
   undeclared: { recipeId: string; beer: string; squareName: string; packagings: number }[];
   crossRecipe: { squareVariationId: string; squareName: string; beers: string[] }[];
-  unlinked: { itemName: string; category: string; variations: string[] }[];
+  unlinked: { squareItemId: string | null; itemName: string; category: string; variations: string[] }[];
+  /** Items someone has marked "not a beer link"; left out of `unlinked`. */
+  dismissed: { squareItemId: string; itemName: string }[];
 }
 
 const BEER_CATEGORIES = new Set(["Draft", "Kegs", "Cans"]);
@@ -169,8 +172,11 @@ export function selectLinkFindings(input: {
   beerNameById: ReadonlyMap<string, string>;
   declared: ReadonlySet<string>;
   retired: ReadonlySet<string>;
+  /** Square item ids marked "not a beer link". */
+  dismissed?: ReadonlySet<string>;
 }): LinkFindings {
   const { links, variations, items, beerNameById, declared, retired } = input;
+  const dismissed = input.dismissed ?? new Set<string>();
   const itemById = new Map(items.map((i) => [i.id, i]));
   const varById = new Map(variations.map((v) => [v.square_variation_id, v]));
   const beer = (id: string) => beerNameById.get(id) ?? "A beer";
@@ -210,11 +216,18 @@ export function selectLinkFindings(input: {
   // Every link counts here, a retired beer's included: its item is accounted for.
   const linked = new Set(links.map((l) => l.square_variation_id));
   const unlinkedByItem = new Map<string, LinkFindings["unlinked"][number]>();
+  // Only a dismissal that is still doing something is reported: once the item
+  // is linked, archived or deleted it drops out here by itself.
+  const dismissedByItem = new Map<string, LinkFindings["dismissed"][number]>();
   for (const v of variations) {
     if (v.is_deleted || v.stockable === false || v.excluded || linked.has(v.square_variation_id)) continue;
     const item = v.catalog_item_id ? itemById.get(v.catalog_item_id) : undefined;
     if (!item || item.is_archived || item.is_deleted || !item.category_name || !BEER_CATEGORIES.has(item.category_name)) continue;
-    const entry = unlinkedByItem.get(item.id) ?? { itemName: item.item_name, category: item.category_name, variations: [] };
+    if (item.square_item_id && dismissed.has(item.square_item_id)) {
+      dismissedByItem.set(item.square_item_id, { squareItemId: item.square_item_id, itemName: item.item_name });
+      continue;
+    }
+    const entry = unlinkedByItem.get(item.id) ?? { squareItemId: item.square_item_id ?? null, itemName: item.item_name, category: item.category_name, variations: [] };
     entry.variations.push(v.variation_name ?? "");
     unlinkedByItem.set(item.id, entry);
   }
@@ -225,20 +238,22 @@ export function selectLinkFindings(input: {
     undeclared: undeclared.sort(byName((x) => x.beer + x.squareName)),
     crossRecipe: crossRecipe.sort(byName((x) => x.squareName)),
     unlinked: [...unlinkedByItem.values()].sort(byName((x) => x.itemName)),
+    dismissed: [...dismissedByItem.values()].sort(byName((x) => x.itemName)),
   };
 }
 
 /** Reads the mirror only — no Square call. */
 export async function findLinkFindings(db: Db): Promise<LinkFindings> {
-  const [links, variations, items, recipes, fungible, retired] = await Promise.all([
+  const [links, variations, items, recipes, fungible, retired, dismissed] = await Promise.all([
     db.from("recipe_square_links").select("id, recipe_id, packaging, variation_id, item_name, variation_name, square_variation_id"),
     db.from("square_catalog_variations").select("square_variation_id, variation_name, is_deleted, stockable, excluded, catalog_item_id").limit(5000),
-    db.from("square_catalog_items").select("id, item_name, category_name, is_archived, is_deleted").limit(5000),
+    db.from("square_catalog_items").select("id, square_item_id, item_name, category_name, is_archived, is_deleted").limit(5000),
     db.from("recipes").select("id, beer_name"),
     db.from("square_fungible_skus").select("recipe_id, square_variation_id"),
     db.from("taproom_recipe_settings").select("recipe_id").eq("is_retired", true),
+    db.from("square_link_dismissals").select("square_item_id"),
   ]);
-  for (const r of [links, variations, items, recipes, fungible, retired]) {
+  for (const r of [links, variations, items, recipes, fungible, retired, dismissed]) {
     if (r.error) throw new Error(r.error.message);
   }
   return selectLinkFindings({
@@ -248,5 +263,6 @@ export async function findLinkFindings(db: Db): Promise<LinkFindings> {
     beerNameById: new Map(((recipes.data ?? []) as { id: string; beer_name: string }[]).map((r) => [r.id, r.beer_name])),
     declared: new Set(((fungible.data ?? []) as { recipe_id: string; square_variation_id: string }[]).map((f) => `${f.recipe_id}\t${f.square_variation_id}`)),
     retired: new Set(((retired.data ?? []) as { recipe_id: string }[]).map((r) => r.recipe_id)),
+    dismissed: new Set(((dismissed.data ?? []) as { square_item_id: string }[]).map((d) => d.square_item_id)),
   });
 }

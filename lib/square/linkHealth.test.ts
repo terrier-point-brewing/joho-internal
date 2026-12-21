@@ -128,9 +128,9 @@ import { selectLinkFindings, type HealthItem, type HealthLink, type HealthVariat
 
 describe("selectLinkFindings", () => {
   const items: HealthItem[] = [
-    { id: "i-live", item_name: "Vienna Lager (Keg)", category_name: "Kegs", is_archived: false, is_deleted: false },
+    { id: "i-live", square_item_id: "SQ-LIVE", item_name: "Vienna Lager (Keg)", category_name: "Kegs", is_archived: false, is_deleted: false },
     { id: "i-arch", item_name: "Winter Porter", category_name: "Draft", is_archived: true, is_deleted: false },
-    { id: "i-flight", item_name: "Beer Flight", category_name: "Draft", is_archived: false, is_deleted: false },
+    { id: "i-flight", square_item_id: "SQ-FLIGHT", item_name: "Beer Flight", category_name: "Draft", is_archived: false, is_deleted: false },
     { id: "i-merch", item_name: "Hat", category_name: "Merch", is_archived: false, is_deleted: false },
   ];
   const v = (id: string, item: string, name: string, over: Partial<HealthVariation> = {}): HealthVariation =>
@@ -173,13 +173,25 @@ describe("selectLinkFindings", () => {
   it("lists live beer items nothing is linked to, by their stock variations only", () => {
     const found = selectLinkFindings({ ...base, links: [l("a", "vienna", "half")] });
     expect(found.unlinked).toEqual([
-      { itemName: "Beer Flight", category: "Draft", variations: ["Flight"] },
-      { itemName: "Vienna Lager (Keg)", category: "Kegs", variations: ["1/6 Keg"] },
+      { squareItemId: "SQ-FLIGHT", itemName: "Beer Flight", category: "Draft", variations: ["Flight"] },
+      { squareItemId: "SQ-LIVE", itemName: "Vienna Lager (Keg)", category: "Kegs", variations: ["1/6 Keg"] },
     ]);
+    expect(found.dismissed).toEqual([]);
+  });
+
+  it("leaves out an item marked not a beer, and says which so it can be undone", () => {
+    const found = selectLinkFindings({ ...base, links: [l("a", "vienna", "half")], dismissed: new Set(["SQ-FLIGHT"]) });
+    expect(found.unlinked.map((u) => u.itemName)).toEqual(["Vienna Lager (Keg)"]);
+    expect(found.dismissed).toEqual([{ squareItemId: "SQ-FLIGHT", itemName: "Beer Flight" }]);
+  });
+
+  it("forgets a dismissal once the item is linked", () => {
+    const links = [l("a", "vienna", "half"), l("c", "marzen", "flight")];
+    expect(selectLinkFindings({ ...base, links, dismissed: new Set(["SQ-FLIGHT"]) }).dismissed).toEqual([]);
   });
 
   it("is silent when everything is in order", () => {
     const links = [l("a", "vienna", "half"), l("b", "vienna", "sixth"), l("c", "marzen", "flight")];
-    expect(selectLinkFindings({ ...base, links })).toEqual({ archived: [], undeclared: [], crossRecipe: [], unlinked: [] });
+    expect(selectLinkFindings({ ...base, links })).toEqual({ archived: [], undeclared: [], crossRecipe: [], unlinked: [], dismissed: [] });
   });
 });
