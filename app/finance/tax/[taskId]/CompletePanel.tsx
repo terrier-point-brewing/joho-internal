@@ -1,46 +1,69 @@
 "use client";
 
 /**
- * Task-completion card for the worksheet workspace: confirmation number,
- * amount paid, submitted date, notes, plus the confirmation-file uploader
- * (`FileUploader`). "Mark Submitted" POSTs `/api/tax/tasks/[id]/complete`
- * (Task 12) then invalidates the task query so `TaxWorksheetShell` picks up
- * the new `status`/`completed_*` fields and this component re-renders in
- * its read-only, completed form — a closed task shows the recorded
- * confirmation values and a download-only file list, with no submit button.
+ * Step 4 of a filing: record the proof, the amount paid and the date. Saving
+ * this is what completes the task — there is no separate "mark done".
  *
- * Money: `amount_paid` is entered in dollars and sent as
- * `amount_paid_cents`; the dollars<->cents string helpers are the same ones
- * `NcDorSalesUse`'s worksheet uses (`lib/tax/ncDorWorksheetMath.ts`), which
- * in turn delegate the numeric crossing to `lib/money.ts` — reused here
- * rather than reimplemented.
+ * The amount is pre-filled with what was due and the date with today, so the
+ * usual case is: paste the confirmation number, attach the receipt, Finish.
+ * Whatever still stands in the way is listed in words under the button
+ * (`completionProblems`, the same function the completion route enforces), so
+ * a disabled button never has to be puzzled out.
+ *
+ * A completed task shows what was recorded, read-only; Edit lets a mistake in
+ * the record be corrected, and goes through the same route.
  */
 import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import Card from "@/app/components/ui/Card";
 import Banner from "@/app/components/ui/Banner";
 import { Field } from "@/app/components/ui/Modal";
 import { queryKeys } from "@/lib/query-keys";
 import { fmtCents, fmtDateLong } from "@/lib/utils/formatting";
-import { centsToDollarString, dollarStringToCents } from "@/lib/tax/ncDorWorksheetMath";
+import { todayLocalDate } from "@/lib/utils/datetime";
+import { centsToDollarString } from "@/lib/tax/ncDorWorksheetMath";
 import type { TaxTask } from "@/lib/tax/types";
-import { canSubmitComplete, type CompleteFormState } from "@/lib/tax/completeForm";
+import type { FilingGuide } from "@/lib/tax/filingGuide";
+import { completionProblems, toCompletionInput, type CompleteFormState } from "@/lib/tax/completeForm";
 import FileUploader from "../FileUploader";
 
-function formStateForTask(task: TaxTask): CompleteFormState {
+/** `amountPaidInput: null` means "not touched" — the box then follows the amount due. */
+type FormState = Omit<CompleteFormState, "amountPaidInput"> & { amountPaidInput: string | null };
+
+function formStateForTask(task: TaxTask): FormState {
   return {
     confirmationNumber: task.confirmation_number ?? "",
-    amountPaidInput: centsToDollarString(task.amount_paid_cents),
-    submittedOn: task.submitted_on ?? new Date().toISOString().slice(0, 10),
+    amountPaidInput: task.amount_paid_cents != null ? centsToDollarString(task.amount_paid_cents) : null,
+    submittedOn: task.submitted_on ?? todayLocalDate(),
     notes: task.notes ?? "",
   };
 }
 
-export default function CompletePanel({ taskId, task }: { taskId: string; task: TaxTask }) {
+export default function CompletePanel({
+  taskId,
+  task,
+  guide,
+  amountDueCents,
+  computed,
+  warningCount,
+  warningsAcknowledged,
+  savingFigures,
+}: {
+  taskId: string;
+  task: TaxTask;
+  guide: FilingGuide | undefined;
+  /** The guide's amount due, or `null` before the figures exist. */
+  amountDueCents: number | null;
+  computed: boolean;
+  warningCount: number;
+  warningsAcknowledged: boolean;
+  /** A manual figure edit is still on its way to the server. */
+  savingFigures: boolean;
+}) {
   const qc = useQueryClient();
   const isCompleted = task.status === "completed";
+  const referenceLabel = guide?.reference.label ?? "Confirmation number";
 
-  const [form, setForm] = useState<CompleteFormState>(() => formStateForTask(task));
+  const [form, setForm] = useState<FormState>(() => formStateForTask(task));
   const [editing, setEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -57,48 +80,58 @@ export default function CompletePanel({ taskId, task }: { taskId: string; task: 
     setEditing(false);
   }
 
-  // Completed tasks show a read-only summary by default; a manager can click
-  // Edit to correct the recorded confirmation values or add/replace files. The
-  // /complete endpoint is a plain update, so re-submitting an edit keeps the
-  // task completed (re-stamping completed_at/completed_by to the last editor).
   if (isCompleted && !editing) {
     return (
-      <Card>
-        <div className="flex items-center justify-between mb-3">
-          <p className="text-xs font-semibold uppercase tracking-wide text-faint">Submission Confirmed</p>
+      <div className="flex flex-col gap-4">
+        <div className="flex items-start justify-between gap-3">
+          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm flex-1">
+            <div>
+              <dt className="text-xs text-faint">{referenceLabel}</dt>
+              <dd className="text-body truncate">{task.confirmation_number || "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-faint">Amount paid</dt>
+              <dd className="text-body tabular-nums">
+                {task.amount_paid_cents != null ? fmtCents(task.amount_paid_cents) : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-faint">Filed on</dt>
+              <dd className="text-body">{task.submitted_on ? fmtDateLong(task.submitted_on) : "—"}</dd>
+            </div>
+          </dl>
           <button type="button" className="btn-secondary" onClick={startEditing}>
-            Edit
+            Correct this record
           </button>
         </div>
-        <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm mb-4">
-          <div>
-            <dt className="text-xs text-faint">Confirmation #</dt>
-            <dd className="text-body truncate">{task.confirmation_number || "—"}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-faint">Amount Paid</dt>
-            <dd className="text-body tabular-nums">
-              {task.amount_paid_cents != null ? fmtCents(task.amount_paid_cents) : "—"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-xs text-faint">Submitted</dt>
-            <dd className="text-body">{task.submitted_on ? fmtDateLong(task.submitted_on) : "—"}</dd>
-          </div>
-        </dl>
-        {task.notes && <p className="text-sm text-body whitespace-pre-wrap mb-4">{task.notes}</p>}
-
+        {task.notes && <p className="text-sm text-body whitespace-pre-wrap">{task.notes}</p>}
         <div className="border-t border-line pt-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-2">Confirmation Files</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-2">Proof</p>
           <FileUploader apiBase={`/api/tax/tasks/${taskId}/files`} queryKey={queryKeys.tax.taskFiles(taskId)} readOnly />
         </div>
-      </Card>
+      </div>
     );
   }
 
+  // Untouched, the amount box shows what is due — and keeps following it if a
+  // refresh changes the figure while this form is open.
+  const amountText = form.amountPaidInput ?? (amountDueCents != null ? centsToDollarString(amountDueCents) : "");
+  const filled: CompleteFormState = { ...form, amountPaidInput: amountText };
+  const input = toCompletionInput(filled, warningsAcknowledged);
+  const problems = completionProblems(input, {
+    isOpen: !isCompleted,
+    computed,
+    warningCount,
+    amountDueCents,
+    today: todayLocalDate(),
+    referenceLabel,
+  });
+  const amountDiffers =
+    input.amount_paid_cents != null && amountDueCents != null && input.amount_paid_cents !== amountDueCents;
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!canSubmitComplete(form)) return;
+    if (problems.length > 0 || savingFigures) return;
 
     setSubmitting(true);
     setError(null);
@@ -106,12 +139,7 @@ export default function CompletePanel({ taskId, task }: { taskId: string; task: 
       const res = await fetch(`/api/tax/tasks/${taskId}/complete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          confirmation_number: form.confirmationNumber.trim(),
-          amount_paid_cents: dollarStringToCents(form.amountPaidInput),
-          submitted_on: form.submittedOn,
-          notes: form.notes.trim() || null,
-        }),
+        body: JSON.stringify(input),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
@@ -119,76 +147,103 @@ export default function CompletePanel({ taskId, task }: { taskId: string; task: 
       }
       const updated = await res.json();
       qc.setQueryData(queryKeys.tax.task(taskId), updated);
-      await qc.invalidateQueries({ queryKey: queryKeys.tax.task(taskId) });
+      await qc.invalidateQueries({ queryKey: queryKeys.tax.all() });
       setEditing(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't save this filing.");
+      setError(err instanceof Error ? err.message : "This filing could not be recorded.");
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <Card>
-      <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-3">
-        {isCompleted ? "Edit Submission" : "Complete Filing"}
-      </p>
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {error && <Banner tone="danger">{error}</Banner>}
+    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      {!isCompleted && (
+        <p className="text-sm text-body max-w-prose">
+          Do this straight after filing and paying, while the confirmation is still on screen. Finishing here is what
+          marks the filing done.
+        </p>
+      )}
+      {error && <Banner tone="danger">{error}</Banner>}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Confirmation Number" required>
-            <input
-              type="text"
-              className="inp"
-              value={form.confirmationNumber}
-              onChange={(e) => setForm((f) => ({ ...f, confirmationNumber: e.target.value }))}
-            />
-          </Field>
-          <Field label="Amount Paid" required>
-            <input
-              type="text"
-              inputMode="decimal"
-              className="inp"
-              value={form.amountPaidInput}
-              onChange={(e) => setForm((f) => ({ ...f, amountPaidInput: e.target.value }))}
-            />
-          </Field>
-          <Field label="Submitted On" required>
-            <input
-              type="date"
-              className="inp"
-              value={form.submittedOn}
-              onChange={(e) => setForm((f) => ({ ...f, submittedOn: e.target.value }))}
-            />
-          </Field>
-        </div>
-
-        <Field label="Notes" hint="optional">
-          <textarea
-            className="inp resize-none"
-            rows={2}
-            value={form.notes}
-            onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label={referenceLabel} required>
+          <input
+            type="text"
+            className="inp"
+            value={form.confirmationNumber}
+            onChange={(e) => setForm((f) => ({ ...f, confirmationNumber: e.target.value }))}
+          />
+          {guide && <p className="text-xs text-faint mt-1">{guide.reference.hint}</p>}
+        </Field>
+        <Field label="Amount paid ($)" required>
+          <input
+            type="text"
+            inputMode="decimal"
+            className="inp"
+            value={amountText}
+            onChange={(e) => setForm((f) => ({ ...f, amountPaidInput: e.target.value }))}
+          />
+          <p className="text-xs text-faint mt-1">
+            {amountDueCents != null ? `${fmtCents(amountDueCents)} was due. Change this only if you paid something else.` : "What actually left the bank."}
+          </p>
+        </Field>
+        <Field label="Filed on" required>
+          <input
+            type="date"
+            className="inp"
+            value={form.submittedOn}
+            max={todayLocalDate()}
+            onChange={(e) => setForm((f) => ({ ...f, submittedOn: e.target.value }))}
           />
         </Field>
+      </div>
 
-        <div className="border-t border-line pt-4">
-          <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-2">Confirmation Files</p>
-          <FileUploader apiBase={`/api/tax/tasks/${taskId}/files`} queryKey={queryKeys.tax.taskFiles(taskId)} />
-        </div>
+      <Field
+        label={amountDiffers ? "Why is the amount different?" : "Note"}
+        required={amountDiffers}
+        hint={amountDiffers ? undefined : "optional"}
+      >
+        <textarea
+          className="inp resize-none"
+          rows={2}
+          value={form.notes}
+          onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
+        />
+      </Field>
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-line">
+      <div className="border-t border-line pt-4">
+        <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Proof</p>
+        <p className="text-xs text-faint mb-2">
+          {guide?.method === "mail"
+            ? "Attach the scan or photo of the signed forms, and the payment confirmation."
+            : "Attach the confirmation page or receipt (PDF or photo)."}
+        </p>
+        <FileUploader apiBase={`/api/tax/tasks/${taskId}/files`} queryKey={queryKeys.tax.taskFiles(taskId)} />
+      </div>
+
+      <div className="flex flex-col gap-2 pt-3 border-t border-line">
+        {problems.length > 0 && (
+          <div className="text-sm text-secondary">
+            <p className="font-medium">Still needed before this can be finished:</p>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
           {isCompleted && (
             <button type="button" className="btn-secondary" onClick={cancelEditing} disabled={submitting}>
               Cancel
             </button>
           )}
-          <button type="submit" className="btn-primary" disabled={submitting || !canSubmitComplete(form)}>
-            {submitting ? "Saving…" : isCompleted ? "Save Changes" : "Mark Submitted"}
+          <button type="submit" className="btn-primary" disabled={submitting || savingFigures || problems.length > 0}>
+            {submitting ? "Saving…" : savingFigures ? "Saving figures…" : isCompleted ? "Save correction" : "Finish filing"}
           </button>
         </div>
-      </form>
-    </Card>
+      </div>
+    </form>
   );
 }

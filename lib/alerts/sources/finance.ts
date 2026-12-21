@@ -178,7 +178,7 @@ export const taxFilings: AlertSource = {
       items.push({
         key: `tax:${t.id}`,
         title: `${label} ${urgency === "overdue" ? "was due" : "is due"} ${t.due_date}`,
-        detail: `Period ${t.period_start} to ${t.period_end}. Review the worksheet and file it.`,
+        detail: `Period ${t.period_start} to ${t.period_end}. Open it and follow the four steps: check, file, pay, record.`,
         href: `/finance/tax/${t.id}`,
         severity: urgency === "overdue" ? "danger" : "info",
         when: t.due_date,

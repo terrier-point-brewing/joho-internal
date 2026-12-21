@@ -82,6 +82,7 @@ const EXPECTED: Record<keyof typeof CAP, { scope: ScopeKey; level: Level }> = {
   taxFilingRead: { scope: "finance.tax.filing", level: "read" },
   taxFilingManage: { scope: "finance.tax.filing", level: "manage" }, // no route
   taxPiiReveal: { scope: "finance.tax.pii", level: "admin" },
+  taxCredentialReveal: { scope: "finance.tax.pii", level: "operate" },
 
   payrollRead: { scope: "payroll", level: "read" },
   payrollOperate: { scope: "payroll", level: "operate" },
