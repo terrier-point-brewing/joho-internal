@@ -16,6 +16,7 @@ import { fetchJson } from "@/app/production/hooks/queries";
 import { queryKeys } from "@/lib/query-keys";
 import Banner from "@/app/components/ui/Banner";
 import ConfirmDialog from "@/app/components/ui/ConfirmDialog";
+import Popover from "@/app/components/ui/Popover";
 import CloseStep from "./CloseStep";
 import { formatPeriodLabel } from "../closeTasks";
 import { BALANCING_ACCOUNT_NAME, CLOSE_CUSTOMER_NAME, CLOSE_VENDOR_NAME, type StoredJournal } from "@/lib/finance/quickbooksClose";
@@ -53,6 +54,46 @@ function dollars(cents: number): string {
 
 function fmtDay(iso: string): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+/**
+ * What to do when QuickBooks refuses the file. QuickBooks imports all of a
+ * journal or none of it, so a failed import leaves nothing behind and the fix
+ * is always: correct the cause, then import the same file again.
+ */
+function ImportTroubleshooting() {
+  return (
+    <div className="flex flex-col gap-2">
+      <p>
+        QuickBooks takes the whole entry or none of it. Nothing was recorded, so fix the cause below and import again.
+      </p>
+      <p>
+        <span className="text-strong">“Line Account invalid”.</span> QuickBooks lists accounts it cannot find. For each
+        one, open its Chart of Accounts and check, most likely first:
+      </p>
+      <ul className="list-disc pl-4 flex flex-col gap-1">
+        <li>The account does not exist in QuickBooks yet. Create it with the same number, name and parent as in Settings → Chart of Accounts here.</li>
+        <li>Its number, name or parent differs from the app’s. Make the two match, in whichever is wrong.</li>
+        <li>It is marked inactive in QuickBooks. Make it active.</li>
+        <li>Every account is listed. Account numbers are switched off: turn them on under gear icon → Account and settings → Advanced → Chart of accounts.</li>
+      </ul>
+      <p>
+        If you changed anything in the app, download the file again in the step above before importing.
+      </p>
+      <p>
+        <span className="text-strong">A name is missing.</span> Add the customer “{CLOSE_CUSTOMER_NAME}” and the vendor
+        “{CLOSE_VENDOR_NAME}” in QuickBooks.
+      </p>
+      <p>
+        <span className="text-strong">The date is refused.</span> The month is already closed in QuickBooks. Move its
+        closing date back, import, then set it again.
+      </p>
+      <p>
+        <span className="text-strong">“Journal No already exists”.</span> This entry is already in QuickBooks. Do not
+        import it twice.
+      </p>
+    </div>
+  );
 }
 
 export default function QuickbooksCloseSteps({
@@ -345,11 +386,16 @@ export default function QuickbooksCloseSteps({
           </>
         }
       >
-        {journal && !marked && (
-          <a href={QUICKBOOKS_URL} target="_blank" rel="noreferrer" className="btn-secondary self-start">
-            Open QuickBooks ↗
-          </a>
-        )}
+        <div className="flex items-start gap-2 flex-wrap">
+          {journal && !marked && (
+            <a href={QUICKBOOKS_URL} target="_blank" rel="noreferrer" className="btn-secondary">
+              Open QuickBooks ↗
+            </a>
+          )}
+          <Popover label="If the import fails" className="self-start">
+            <ImportTroubleshooting />
+          </Popover>
+        </div>
       </CloseStep>
 
       <CloseStep
