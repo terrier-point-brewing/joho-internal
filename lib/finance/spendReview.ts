@@ -2,36 +2,33 @@
  * The Review queue (Finance > Transactions > Review): every Ramp row that is
  * waiting on a decision, sorted by what the decision is.
  *
- *   needs a category — Ramp has no QuickBooks category on it. Each comes with
- *                      a suggested account where there is one, and with the
- *                      reason it cannot be coded from here where it cannot.
- *   ready to send    — coded, and Ramp has not been told it is reviewed.
- *   on its way       — marked reviewed; waiting for Ramp's next push.
- *   bills to push    — coded bills. Ramp takes no "ready" flag for a bill, so
- *                      these are pushed from Ramp.
- *   open bills       — entered and not paid. Approving and paying is Ramp's.
+ *   needs an account     — no account on it. Each comes with a suggested
+ *                          account where the vendor's history offers one.
+ *   picked automatically — given an account by the import because the vendor
+ *                          has only ever gone to one. Listed so a person can
+ *                          look them over and change any that are wrong.
+ *   open bills           — entered and not paid. Approving and paying is Ramp's.
+ *
+ * ── Accounts are picked here, not in Ramp ────────────────────────────────────
+ * Ramp's category list was QuickBooks' chart, handed over by its connection to
+ * QuickBooks. That connection was switched off on 2026-12-23 (QuickBooks now
+ * gets each month as one uploaded journal, lib/finance/quickbooksClose.ts), and
+ * with it Ramp stopped reporting a category on card charges and reimbursements
+ * and stopped accepting one from outside. So the account is chosen in this app
+ * and kept on the row (lib/finance/appCoding.ts); nothing is written to Ramp.
  *
  * It adds no fact of its own: every row is an `expenses` row and every bucket
- * is a reading of columns the sync already keeps. That is what lets the Home
+ * is a reading of columns the row already has. That is what lets the Home
  * checklist, this queue and the Expenses grid agree about what is outstanding.
  */
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { buildSuggester, type CodedHistoryRow, type CodingSuggestion } from "./codingSuggestions";
-import { codeExpenseInRamp, pickRampAccount, rampCodingBlocker, type CodeResult, type RampGlAccountRow } from "./rampCoding";
-import { countUnassignedLines } from "./unassignedLines";
+import { codeExpenseInApp, type CodeResult } from "./appCoding";
+import { countUnassignedLines, idsPresentIn } from "./unassignedLines";
 import { countUnreviewedDuplicates } from "./duplicateReview";
 
 type AdminClient = ReturnType<typeof createSupabaseAdminClient>;
-
-/** `app` = this app already books the row to an account; Ramp just has not been told. */
-export type ReviewSuggestionTier = "app" | CodingSuggestion["tier"];
-
-export interface ReviewSuggestion {
-  chart_of_accounts_id: string;
-  tier:                 ReviewSuggestionTier;
-  reason:               string;
-}
 
 export interface ReviewRow {
   id:                   string;
@@ -42,13 +39,10 @@ export interface ReviewRow {
   accounting_date:      string | null;
   card_holder_name:     string | null;
   state:                string | null;
-  qb_sync_status:       string | null;
   chart_of_accounts_id: string | null;
-  /** Why this row cannot be coded from here; null when it can. */
-  blocker:              string | null;
-  suggestion:           ReviewSuggestion | null;
-  /** Why the suggested account cannot be sent to Ramp (no matching category); null when it can. */
-  suggestionProblem:    string | null;
+  suggestion:           CodingSuggestion | null;
+  /** Why the import picked this row's account; null when a person or a rule did. */
+  auto_coded_reason:    string | null;
 }
 
 export interface OpenBill {
@@ -60,16 +54,12 @@ export interface OpenBill {
 }
 
 export interface SpendReview {
-  needsCategory: ReviewRow[];
-  readyToSend:   ReviewRow[];
-  /** Marked reviewed in Ramp and waiting for its next push to QuickBooks. */
-  onItsWay:      number;
-  /** Coded bills not yet in QuickBooks, counted as bills rather than lines. */
-  billsToPush:   number;
-  openBills:     OpenBill[];
+  needsAccount:        ReviewRow[];
+  pickedAutomatically: ReviewRow[];
+  openBills:           OpenBill[];
   /** The other queues that live under Review, as counts. */
-  duplicates:    number;
-  bankLines:     number;
+  duplicates:          number;
+  bankLines:           number;
 }
 
 export interface ReviewSourceRow {
@@ -82,26 +72,27 @@ export interface ReviewSourceRow {
   accounting_date:       string | null;
   card_holder_name:      string | null;
   state:                 string | null;
-  qb_sync_status:        string | null;
-  external_account_id:   string | null;
   chart_of_accounts_id:  string | null;
+  unmapped_accepted:     boolean;
+  auto_coded_at:         string | null;
+  auto_coded_reason:     string | null;
 }
 
 const REVIEW_COLUMNS =
-  "id, ramp_object, source_transaction_id, merchant_name, memo, amount_cents, accounting_date, card_holder_name, state, qb_sync_status, external_account_id, chart_of_accounts_id";
+  "id, ramp_object, source_transaction_id, merchant_name, memo, amount_cents, accounting_date, card_holder_name, state, chart_of_accounts_id, unmapped_accepted, auto_coded_at, auto_coded_reason";
 
 const CODED_KINDS = ["card", "bill", "reimbursement"];
-const OUTSIDE_QUICKBOOKS = ["NOT_SYNC_READY", "NOT_SYNCED", "SYNC_READY"];
+
+/** How long an automatic pick stays listed for a look. Long enough to span a month-end close. */
+export const AUTO_PICK_REVIEW_DAYS = 45;
 
 /**
- * A suggestion a caller may act on without a person looking at it first: the
- * account this app already books the row to, or a strong guess on a card
- * transaction. A strong guess on a bill line was wrong one time in ten when
- * replayed (see codingSuggestions.ts), so it stays a prefill.
+ * A suggestion the import may act on without a person looking at it first: a
+ * strong guess on a card charge. A strong guess on a bill line was wrong one
+ * time in ten when replayed (see codingSuggestions.ts), so it stays a prefill.
  */
-export function isTrusted(row: Pick<ReviewRow, "kind" | "blocker" | "suggestion" | "suggestionProblem">): boolean {
-  if (row.blocker || row.suggestionProblem || !row.suggestion) return false;
-  return row.suggestion.tier === "app" || (row.suggestion.tier === "strong" && row.kind === "card");
+export function isTrusted(row: Pick<ReviewRow, "kind" | "suggestion">): boolean {
+  return row.suggestion?.tier === "strong" && row.kind === "card";
 }
 
 /** Oldest first: the row holding up the earliest month is the one to do first. */
@@ -110,57 +101,39 @@ function byDate(a: { accounting_date: string | null }, b: { accounting_date: str
 }
 
 /**
- * Sort the rows into the queue's buckets. Pure: `rows` is every Ramp row not
- * yet in QuickBooks, `history` every Ramp row that already has an account.
+ * Sort the rows into the queue's buckets. Pure: `rows` is every Ramp row with
+ * no account, picked automatically of late, or on an open bill; `history` is
+ * every Ramp row that already has an account; `split` holds the ids of rows
+ * whose account is carried by split lines instead.
  */
 export function buildSpendReview(
   rows: ReviewSourceRow[],
   history: CodedHistoryRow[],
-  accountNumberById: Map<string, string | null>,
-  rampAccounts: RampGlAccountRow[],
-): Pick<SpendReview, "needsCategory" | "readyToSend" | "onItsWay" | "billsToPush" | "openBills"> {
+  split: Set<string> = new Set(),
+): Pick<SpendReview, "needsAccount" | "pickedAutomatically" | "openBills"> {
   const suggest = buildSuggester(history);
 
-  const toRow = (r: ReviewSourceRow): ReviewRow => {
-    const kind = (r.ramp_object ?? "card") as ReviewRow["kind"];
-    let suggestion: ReviewSuggestion | null = null;
-    if (!r.external_account_id) {
-      suggestion = r.chart_of_accounts_id
-        ? { chart_of_accounts_id: r.chart_of_accounts_id, tier: "app", reason: "Already booked to this account here; Ramp has not been told." }
-        : suggest(r);
-    }
-    let suggestionProblem: string | null = null;
-    if (suggestion) {
-      const picked = pickRampAccount(accountNumberById.get(suggestion.chart_of_accounts_id) ?? null, rampAccounts);
-      if ("problem" in picked) suggestionProblem = picked.problem;
-    }
-    return {
-      id: r.id, kind, merchant_name: r.merchant_name, memo: r.memo, amount_cents: r.amount_cents,
-      accounting_date: r.accounting_date, card_holder_name: r.card_holder_name, state: r.state,
-      qb_sync_status: r.qb_sync_status, chart_of_accounts_id: r.chart_of_accounts_id,
-      blocker: rampCodingBlocker({ source: "ramp", ramp_object: r.ramp_object, state: r.state, qb_sync_status: r.qb_sync_status }),
-      suggestion, suggestionProblem,
-    };
-  };
+  const toRow = (r: ReviewSourceRow): ReviewRow => ({
+    id: r.id, kind: (r.ramp_object ?? "card") as ReviewRow["kind"], merchant_name: r.merchant_name, memo: r.memo,
+    amount_cents: r.amount_cents, accounting_date: r.accounting_date, card_holder_name: r.card_holder_name, state: r.state,
+    chart_of_accounts_id: r.chart_of_accounts_id,
+    suggestion: r.chart_of_accounts_id ? null : suggest(r),
+    auto_coded_reason: r.auto_coded_at ? r.auto_coded_reason : null,
+  });
 
   const live = rows.filter((r) => CODED_KINDS.includes(r.ramp_object ?? "card"));
-  // A card charge that has not cleared cannot be coded or sent yet.
+  // A card charge that has not cleared can still change or vanish.
   const settled = live.filter((r) => !((r.ramp_object ?? "card") === "card" && r.state === "PENDING"));
 
-  const needsCategory = settled.filter((r) => !r.external_account_id).map(toRow).sort(byDate);
-  const readyToSend = settled
-    .filter((r) => r.external_account_id && r.qb_sync_status === "NOT_SYNC_READY" && r.ramp_object !== "bill")
+  const needsAccount = settled
+    .filter((r) => !r.chart_of_accounts_id && !r.unmapped_accepted && !split.has(r.id))
     .map(toRow).sort(byDate);
-  const onItsWay = settled.filter((r) => r.qb_sync_status === "SYNC_READY").length;
+  // Newest first: the ones nobody has looked at yet are the latest.
+  const pickedAutomatically = live.filter((r) => r.auto_coded_at && r.chart_of_accounts_id).map(toRow).sort((a, b) => byDate(b, a));
 
   const billIdOf = (r: ReviewSourceRow) => r.source_transaction_id.slice(0, Math.max(0, r.source_transaction_id.lastIndexOf(":"))) || r.source_transaction_id;
-  const billLines = live.filter((r) => r.ramp_object === "bill");
-  const billsToPush = new Set(
-    billLines.filter((r) => r.external_account_id && r.qb_sync_status === "NOT_SYNCED").map(billIdOf),
-  ).size;
-
   const open = new Map<string, OpenBill>();
-  for (const r of billLines.filter((b) => b.state === "OPEN")) {
+  for (const r of live.filter((b) => b.ramp_object === "bill" && b.state === "OPEN")) {
     const id = billIdOf(r);
     const bill = open.get(id) ?? { bill_id: id, merchant_name: r.merchant_name, amount_cents: 0, accounting_date: r.accounting_date, lines: 0 };
     bill.amount_cents += r.amount_cents;
@@ -168,54 +141,45 @@ export function buildSpendReview(
     open.set(id, bill);
   }
 
-  return { needsCategory, readyToSend, onItsWay, billsToPush, openBills: [...open.values()].sort(byDate) };
+  return { needsAccount, pickedAutomatically, openBills: [...open.values()].sort(byDate) };
 }
 
-/**
- * Every OPEN bill, whatever its QuickBooks state: a bill can be in QuickBooks
- * and still unpaid, and "open bills" means unpaid.
- */
-async function loadRows(supabase: AdminClient): Promise<ReviewSourceRow[]> {
-  const [outside, openBills] = await Promise.all([
-    fetchAllRows<ReviewSourceRow>(() =>
-      supabase.from("expenses").select(REVIEW_COLUMNS)
-        .eq("source", "ramp").is("excluded_at", null)
-        .in("qb_sync_status", OUTSIDE_QUICKBOOKS)
-        .order("id", { ascending: true })),
-    fetchAllRows<ReviewSourceRow>(() =>
-      supabase.from("expenses").select(REVIEW_COLUMNS)
-        .eq("source", "ramp").is("excluded_at", null)
-        .eq("ramp_object", "bill").eq("state", "OPEN")
-        .order("id", { ascending: true })),
+async function loadRows(supabase: AdminClient, now: Date): Promise<ReviewSourceRow[]> {
+  const since = new Date(now.getTime() - AUTO_PICK_REVIEW_DAYS * 86_400_000).toISOString();
+  const base = () => supabase.from("expenses").select(REVIEW_COLUMNS).eq("source", "ramp").is("excluded_at", null);
+  const [noAccount, autoPicked, openBills] = await Promise.all([
+    fetchAllRows<ReviewSourceRow>(() => base().is("chart_of_accounts_id", null).eq("unmapped_accepted", false).order("id", { ascending: true })),
+    fetchAllRows<ReviewSourceRow>(() => base().gte("auto_coded_at", since).order("id", { ascending: true })),
+    fetchAllRows<ReviewSourceRow>(() => base().eq("ramp_object", "bill").eq("state", "OPEN").order("id", { ascending: true })),
   ]);
-  return [...new Map([...outside, ...openBills].map((r) => [r.id, r])).values()];
+  return [...new Map([...noAccount, ...autoPicked, ...openBills].map((r) => [r.id, r])).values()];
 }
 
-export async function loadSpendReview(supabase: AdminClient): Promise<SpendReview> {
-  const [rows, history, coa, rampAccounts, unassigned, duplicates] = await Promise.all([
-    loadRows(supabase),
-    fetchAllRows<CodedHistoryRow>(() =>
-      supabase.from("expenses").select("merchant_name, memo, chart_of_accounts_id")
-        .eq("source", "ramp").is("excluded_at", null)
-        .in("ramp_object", CODED_KINDS)
-        .not("chart_of_accounts_id", "is", null)
-        .not("external_account_id", "is", null)
-        .order("id", { ascending: true })),
-    supabase.from("chart_of_accounts").select("id, account_number"),
-    supabase.from("ramp_gl_accounts").select("ramp_id, external_id, code, name, is_active, field_ramp_id, field_external_id"),
+/** Every Ramp row that has an account: what a guess about the next one rests on. */
+async function loadHistory(supabase: AdminClient): Promise<CodedHistoryRow[]> {
+  return fetchAllRows<CodedHistoryRow>(() =>
+    supabase.from("expenses").select("merchant_name, memo, chart_of_accounts_id")
+      .eq("source", "ramp").is("excluded_at", null)
+      .in("ramp_object", CODED_KINDS)
+      .not("chart_of_accounts_id", "is", null)
+      .order("id", { ascending: true }));
+}
+
+async function loadQueue(supabase: AdminClient, now: Date) {
+  const [rows, history] = await Promise.all([loadRows(supabase, now), loadHistory(supabase)]);
+  const noAccount = rows.filter((r) => !r.chart_of_accounts_id).map((r) => r.id);
+  const split = noAccount.length > 0 ? await idsPresentIn(supabase, "expense_gl_splits", "expense_id", noAccount) : new Set<string>();
+  return buildSpendReview(rows, history, split);
+}
+
+export async function loadSpendReview(supabase: AdminClient, now: Date = new Date()): Promise<SpendReview> {
+  const [queue, unassigned, duplicates] = await Promise.all([
+    loadQueue(supabase, now),
     // Every date: this is the whole backlog, not one month's.
     countUnassignedLines(supabase, "9999-12-31"),
     countUnreviewedDuplicates(supabase, "9999-12-31"),
   ]);
-  if (coa.error) throw new Error(`Load chart of accounts failed: ${coa.error.message}`);
-  if (rampAccounts.error) throw new Error(`Load Ramp categories failed: ${rampAccounts.error.message}`);
-
-  const accountNumberById = new Map(((coa.data ?? []) as { id: string; account_number: string | null }[]).map((a) => [a.id, a.account_number]));
-  return {
-    ...buildSpendReview(rows, history, accountNumberById, (rampAccounts.data ?? []) as RampGlAccountRow[]),
-    duplicates,
-    bankLines: unassigned.bankLines,
-  };
+  return { ...queue, duplicates, bankLines: unassigned.bankLines };
 }
 
 export interface CodeSuggestedResult {
@@ -224,19 +188,22 @@ export interface CodeSuggestedResult {
 }
 
 /**
- * Send every trusted suggestion to Ramp: rows this app already books to an
- * account, and card transactions whose vendor history is unambiguous. One at a time, so a
- * row Ramp refuses costs that row and is reported with its reason.
+ * Give every trusted suggestion its account: card charges whose vendor history
+ * is unambiguous. Each is marked as picked automatically, with the reason, so
+ * it shows in the queue for a look. One at a time, so a row that is refused (a
+ * closed month) costs that row and is reported with its reason.
+ *
+ * Run by the Ramp import after new rows land, and by the button on the queue.
  */
-export async function codeTrustedSuggestions(supabase: AdminClient): Promise<CodeSuggestedResult> {
-  const review = await loadSpendReview(supabase);
+export async function codeTrustedSuggestions(supabase: AdminClient, now: Date = new Date()): Promise<CodeSuggestedResult> {
+  const queue = await loadQueue(supabase, now);
   const result: CodeSuggestedResult = { coded: 0, failed: [] };
-  for (const row of review.needsCategory.filter(isTrusted)) {
+  for (const row of queue.needsAccount.filter(isTrusted)) {
     let outcome: CodeResult;
     try {
-      outcome = await codeExpenseInRamp(supabase, row.id, row.suggestion!.chart_of_accounts_id);
+      outcome = await codeExpenseInApp(supabase, row.id, row.suggestion!.chart_of_accounts_id, { autoReason: row.suggestion!.reason });
     } catch (err) {
-      outcome = { ok: false, expense_id: row.id, status: 502, error: err instanceof Error ? err.message : String(err) };
+      outcome = { ok: false, expense_id: row.id, status: 500, error: err instanceof Error ? err.message : String(err) };
     }
     if (outcome.ok) result.coded++;
     else result.failed.push({ expense_id: row.id, merchant_name: row.merchant_name, error: outcome.error });
