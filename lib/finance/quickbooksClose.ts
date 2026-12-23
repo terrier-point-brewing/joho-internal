@@ -490,6 +490,18 @@ export function partyNameFor(line: Pick<JournalLine, "coaId" | "account">, secti
   return "";
 }
 
+/**
+ * An account as QuickBooks' journal import will take it: the account's own
+ * number, a space, then its full path -- "1020 Cash & Bank Accounts:Chase
+ * Operating Account". QuickBooks has account numbers switched on, and with
+ * them on it refuses the bare name, the last part alone, and a path with a
+ * number on each part. Found by importing each spelling on 2026-12-24; this was
+ * the only one it accepted, for a top-level account and a nested one alike.
+ */
+export function quickbooksAccountName(line: Pick<JournalLine, "account" | "accountNumber">): string {
+  return line.accountNumber ? `${line.accountNumber} ${line.account}` : line.account;
+}
+
 /** QuickBooks Online's journal-entry import layout: one row per line, one journal number throughout. */
 export function journalCsv(journal: Journal, accounts: Pick<AccountRef, "id" | "statementSection">[] = []): string {
   const [y, m, d] = journal.periodEnd.split("-");
@@ -497,7 +509,7 @@ export function journalCsv(journal: Journal, accounts: Pick<AccountRef, "id" | "
   const memo = `Month-end close ${journal.periodEnd.slice(0, 7)} from TPB Internal`;
   const sectionById = new Map(accounts.map((a) => [a.id, a.statementSection]));
   const rows = journal.lines.map((l) =>
-    [journal.journalNo, date, l.account, money(l.debitCents), money(l.creditCents), memo, partyNameFor(l, sectionById)].map(csvCell).join(","),
+    [journal.journalNo, date, quickbooksAccountName(l), money(l.debitCents), money(l.creditCents), memo, partyNameFor(l, sectionById)].map(csvCell).join(","),
   );
   return ["Journal No,Journal Date,Account Name,Debits,Credits,Description,Name", ...rows].join("\n") + "\n";
 }

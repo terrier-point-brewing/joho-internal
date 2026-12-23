@@ -20,6 +20,7 @@ import {
   closesByUpload,
   earlierMonthOwed,
   journalCsv,
+  quickbooksAccountName,
   previousPeriodEnd,
   quickbooksCloseDue,
   sumRecorded,
@@ -137,9 +138,16 @@ describe("journalCsv", () => {
   it("writes QuickBooks' journal import layout, one journal number throughout", () => {
     const rows = journalCsv(build("2026-12-31", DEC, [], "baseline")).trimEnd().split("\n");
     expect(rows[0]).toBe("Journal No,Journal Date,Account Name,Debits,Credits,Description,Name");
-    expect(rows[1]).toBe("TPB-2026-12-BASE,12/31/2026,Chase Checking,500.00,,Month-end close 2026-12 from TPB Internal,");
-    expect(rows[3]).toBe("TPB-2026-12-BASE,12/31/2026,REVENUE:Taproom Sales,,1000.00,Month-end close 2026-12 from TPB Internal,");
+    expect(rows[1]).toBe("TPB-2026-12-BASE,12/31/2026,1010 Chase Checking,500.00,,Month-end close 2026-12 from TPB Internal,");
+    expect(rows[3]).toBe("TPB-2026-12-BASE,12/31/2026,4110 REVENUE:Taproom Sales,,1000.00,Month-end close 2026-12 from TPB Internal,");
     expect(rows).toHaveLength(5);
+  });
+
+  it("writes each account as its own number then its full path, the one spelling QuickBooks accepted", () => {
+    expect(quickbooksAccountName({ account: "Cash & Bank Accounts:Chase Operating Account", accountNumber: "1020" })).toBe("1020 Cash & Bank Accounts:Chase Operating Account");
+    expect(quickbooksAccountName({ account: "Prepaid Expenses", accountNumber: "1300" })).toBe("1300 Prepaid Expenses");
+    // An account QuickBooks holds with no number goes by its name alone.
+    expect(quickbooksAccountName({ account: "Uncategorized Expense", accountNumber: null })).toBe("Uncategorized Expense");
   });
 
   it("names a stand-in customer or supplier on receivable and payable lines, which QuickBooks refuses without one", () => {
@@ -155,7 +163,7 @@ describe("journalCsv", () => {
     const standing: Standing = { byAccount: new Map([["cash", 50000], ["ap", -50000]]), unmappedCents: 0 };
     const journal = buildCatchUpJournal({ periodEnd: "2026-12-31", kind: "baseline", standing, recorded: new Map(), accounts });
     const rows = journalCsv(journal, accounts).trimEnd().split("\n");
-    expect(rows[2]).toBe(`TPB-2026-12-BASE,12/31/2026,Accounts Payable,,500.00,Month-end close 2026-12 from TPB Internal,${CLOSE_VENDOR_NAME}`);
+    expect(rows[2]).toBe(`TPB-2026-12-BASE,12/31/2026,2010 Accounts Payable,,500.00,Month-end close 2026-12 from TPB Internal,${CLOSE_VENDOR_NAME}`);
   });
 });
 
