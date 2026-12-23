@@ -6,6 +6,7 @@
  *   GET  ?periodEnd=...&format=csv    that stored entry as QuickBooks' import file
  *   POST { periodEnd, action }
  *          "trial-balance"  starting month only: store QuickBooks' own trial balance ({ csv, fileName })
+ *          "empty-start"    starting month only: record that QuickBooks was reset and holds nothing
  *          "prepare"        build the entry from the books as they stand and store it as the draft
  *          "uploaded"       record that the draft is in QuickBooks
  *          "void"           withdraw that record (latest month only)
@@ -32,11 +33,13 @@ import {
   isStartingPeriod,
   journalCsv,
   journalKindFor,
+  loadAccounts,
   loadUploadedPeriods,
   prepareJournal,
   prepareStartingEntry,
   readJournal,
   readTrialBalance,
+  saveEmptyStartingPoint,
   saveTrialBalance,
   type StoredTrialBalance,
 } from "@/lib/finance/quickbooksClose";
@@ -66,6 +69,8 @@ function summariseTrialBalance(tb: StoredTrialBalance | null) {
   const withBalance = tb.lines.filter((l) => l.debitCents !== 0 || l.creditCents !== 0);
   return {
     fileName: tb.fileName,
+    // No accounts at all: recorded as reset, not read from a file.
+    empty: tb.lines.length === 0,
     uploadedAt: tb.uploadedAt,
     accounts: withBalance.length,
     totalCents: withBalance.reduce((sum, l) => sum + l.debitCents, 0),
@@ -100,7 +105,8 @@ export async function GET(req: NextRequest) {
 
     if (wantsFile) {
       if (!journal) return apiError("Prepare the journal first.", 409);
-      return new NextResponse(journalCsv(journal), {
+      // The chart says which lines sit on receivables or payables and so need a name in QuickBooks.
+      return new NextResponse(journalCsv(journal, await loadAccounts(admin)), {
         headers: {
           "Content-Type": "text/csv; charset=utf-8",
           "Content-Disposition": `attachment; filename="quickbooks-${starting ? "starting-entry" : "journal"}-${periodEnd.slice(0, 7)}.csv"`,
@@ -164,6 +170,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (body.action === "empty-start") {
+      if (!starting) return apiError("The starting point is only set once, for the starting month.", 409);
+      const existing = await readJournal(admin, periodEnd, kind);
+      if (existing?.status === "uploaded") return apiError("The starting entry is already recorded as imported. Undo that first.", 409);
+      const saved = await saveEmptyStartingPoint(admin, session.user.id);
+      return NextResponse.json({ ok: true, trialBalance: summariseTrialBalance(saved) });
+    }
+
     if (body.action === "prepare") {
       // Until the month is closed here its balances still move, and an entry
       // built from them would be out of date before it was imported.
@@ -221,7 +235,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, journal: null });
     }
 
-    return apiError('action must be "trial-balance", "prepare", "uploaded" or "void"', 400);
+    return apiError('action must be "trial-balance", "empty-start", "prepare", "uploaded" or "void"', 400);
   } catch (err) {
     console.error("[finance/quickbooks-close] write failed", err);
     return apiError(err);

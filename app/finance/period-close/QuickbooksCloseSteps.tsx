@@ -15,12 +15,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJson } from "@/app/production/hooks/queries";
 import { queryKeys } from "@/lib/query-keys";
 import Banner from "@/app/components/ui/Banner";
+import ConfirmDialog from "@/app/components/ui/ConfirmDialog";
+import Popover from "@/app/components/ui/Popover";
 import CloseStep from "./CloseStep";
 import { formatPeriodLabel } from "../closeTasks";
-import { BALANCING_ACCOUNT_NAME, type StoredJournal } from "@/lib/finance/quickbooksClose";
+import { BALANCING_ACCOUNT_NAME, CLOSE_CUSTOMER_NAME, CLOSE_VENDOR_NAME, type StoredJournal } from "@/lib/finance/quickbooksClose";
 
 interface TrialBalanceSummary {
   fileName: string | null;
+  /** Recorded as reset and holding nothing, rather than read from a file. */
+  empty: boolean;
   uploadedAt: string;
   accounts: number;
   totalCents: number;
@@ -40,6 +44,8 @@ interface Response {
   earlierMonthOwed: string | null;
 }
 
+type Action = "prepare" | "uploaded" | "void" | "trial-balance" | "empty-start";
+
 const QUICKBOOKS_URL = "https://qbo.intuit.com/";
 
 function dollars(cents: number): string {
@@ -48,6 +54,46 @@ function dollars(cents: number): string {
 
 function fmtDay(iso: string): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+/**
+ * What to do when QuickBooks refuses the file. QuickBooks imports all of a
+ * journal or none of it, so a failed import leaves nothing behind and the fix
+ * is always: correct the cause, then import the same file again.
+ */
+function ImportTroubleshooting() {
+  return (
+    <div className="flex flex-col gap-2">
+      <p>
+        QuickBooks takes the whole entry or none of it. Nothing was recorded, so fix the cause below and import again.
+      </p>
+      <p>
+        <span className="text-strong">“Line Account invalid”.</span> QuickBooks lists accounts it cannot find. For each
+        one, open its Chart of Accounts and check, most likely first:
+      </p>
+      <ul className="list-disc pl-4 flex flex-col gap-1">
+        <li>The account does not exist in QuickBooks yet. Create it with the same number, name and parent as in Settings → Chart of Accounts here.</li>
+        <li>Its number, name or parent differs from the app’s. Make the two match, in whichever is wrong.</li>
+        <li>It is marked inactive in QuickBooks. Make it active.</li>
+        <li>Every account is listed. Account numbers are switched off: turn them on under gear icon → Account and settings → Advanced → Chart of accounts.</li>
+      </ul>
+      <p>
+        If you changed anything in the app, download the file again in the step above before importing.
+      </p>
+      <p>
+        <span className="text-strong">A name is missing.</span> Add the customer “{CLOSE_CUSTOMER_NAME}” and the vendor
+        “{CLOSE_VENDOR_NAME}” in QuickBooks.
+      </p>
+      <p>
+        <span className="text-strong">The date is refused.</span> The month is already closed in QuickBooks. Move its
+        closing date back, import, then set it again.
+      </p>
+      <p>
+        <span className="text-strong">“Journal No already exists”.</span> This entry is already in QuickBooks. Do not
+        import it twice.
+      </p>
+    </div>
+  );
 }
 
 export default function QuickbooksCloseSteps({
@@ -61,11 +107,12 @@ export default function QuickbooksCloseSteps({
 }) {
   const qc = useQueryClient();
   const label = formatPeriodLabel(periodEnd);
-  const [busy, setBusy] = useState<"prepare" | "uploaded" | "void" | "trial-balance" | null>(null);
+  const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The download is a plain link, so the page cannot know the file was saved;
   // this only remembers that the button was pressed in this visit.
   const [downloaded, setDownloaded] = useState(false);
+  const [confirmingEmpty, setConfirmingEmpty] = useState(false);
 
   const { data, isLoading } = useQuery({
     // Keyed on the close state too: closing the month is what makes a journal exist.
@@ -78,7 +125,7 @@ export default function QuickbooksCloseSteps({
   const balancing = journal?.balancingCents ?? 0;
   const owed = data?.earlierMonthOwed ?? null;
 
-  async function act(action: "prepare" | "uploaded" | "void" | "trial-balance", extra: { csv?: string; fileName?: string } = {}) {
+  async function act(action: Action, extra: { csv?: string; fileName?: string } = {}) {
     setBusy(action);
     setError(null);
     try {
@@ -91,7 +138,7 @@ export default function QuickbooksCloseSteps({
         const body = await res.json().catch(() => ({}));
         throw new Error(typeof body.error === "string" ? body.error : "That did not go through. Try again.");
       }
-      if (action === "prepare" || action === "trial-balance") setDownloaded(false);
+      if (action === "prepare" || action === "trial-balance" || action === "empty-start") setDownloaded(false);
       await Promise.all([
         qc.invalidateQueries({ queryKey: queryKeys.finance.quickbooksClose(periodEnd, closedHere) }),
         qc.invalidateQueries({ queryKey: queryKeys.home.all() }),
@@ -142,7 +189,7 @@ export default function QuickbooksCloseSteps({
       {starting && (
         <CloseStep
           n={7}
-          title="Upload QuickBooks&apos; trial balance"
+          title="Tell the app what QuickBooks holds"
           status={trialBalance ? "done" : waiting ? "review" : "todo"}
           statusLabel={trialBalance ? undefined : waiting ? "After step 6" : undefined}
           how={
@@ -151,13 +198,14 @@ export default function QuickbooksCloseSteps({
               missing and nothing is counted twice. First switch off Ramp&apos;s connection to QuickBooks. Then in
               QuickBooks: Reports → Trial Balance → set the period to end on the last day of {label} → Run report →
               Export → Export to CSV. Upload that file here. Do not add anything dated in {label} or earlier to
-              QuickBooks after exporting it.
+              QuickBooks after exporting it. If QuickBooks was reset and holds nothing at all, say so here instead of
+              uploading a file.
             </>
           }
         >
           {closedHere && canManage && !marked && (
             <label className={`${trialBalance ? "btn-secondary" : "btn-primary"} self-start cursor-pointer`}>
-              {busy === "trial-balance" ? "Reading…" : trialBalance ? "Replace the file" : "Choose the trial balance (.csv)"}
+              {busy === "trial-balance" ? "Reading…" : trialBalance && !trialBalance.empty ? "Replace the file" : "Choose the trial balance (.csv)"}
               <input
                 type="file"
                 accept=".csv,text/csv"
@@ -170,7 +218,43 @@ export default function QuickbooksCloseSteps({
               />
             </label>
           )}
-          {trialBalance && (
+          {closedHere && canManage && !marked && !trialBalance?.empty && (
+            <button
+              type="button"
+              className="btn-secondary self-start"
+              disabled={busy !== null}
+              onClick={() => setConfirmingEmpty(true)}
+            >
+              {busy === "empty-start" ? "Recording…" : "QuickBooks was reset and is empty"}
+            </button>
+          )}
+          {confirmingEmpty && (
+            <ConfirmDialog
+              title="QuickBooks holds nothing?"
+              confirmLabel="Yes, it is empty"
+              tone="primary"
+              busy={busy !== null}
+              onCancel={() => setConfirmingEmpty(false)}
+              onConfirm={() => {
+                setConfirmingEmpty(false);
+                void act("empty-start");
+              }}
+              message={
+                <>
+                  Only say this if QuickBooks was reset and has no transactions at all. The starting entry will then
+                  carry every balance in full. If QuickBooks still holds anything, those amounts would be counted
+                  twice.
+                </>
+              }
+            />
+          )}
+          {trialBalance?.empty && (
+            <span className="text-2xs text-muted">
+              Recorded on {fmtDay(trialBalance.uploadedAt)}: QuickBooks was reset and holds nothing. The starting entry
+              carries every balance in full.
+            </span>
+          )}
+          {trialBalance && !trialBalance.empty && (
             <>
               <span className="text-2xs text-muted">
                 {trialBalance.fileName ?? "Trial balance"} · {trialBalance.accounts} accounts · debits and credits{" "}
@@ -296,15 +380,22 @@ export default function QuickbooksCloseSteps({
           <>
             In QuickBooks: gear icon → Import data → Journal entries, then choose the file from step {first}. Check
             that the total QuickBooks shows matches{journal ? ` ${dollars(journal.totalCents)}` : ` the total in step ${first}`}{" "}
-            before you confirm.
+            before you confirm. QuickBooks will not accept the Accounts receivable or Accounts Payable line without a
+            name, so before the first import add a customer named “{CLOSE_CUSTOMER_NAME}” and a vendor named “
+            {CLOSE_VENDOR_NAME}” in QuickBooks. The file already puts them on those two lines.
           </>
         }
       >
-        {journal && !marked && (
-          <a href={QUICKBOOKS_URL} target="_blank" rel="noreferrer" className="btn-secondary self-start">
-            Open QuickBooks ↗
-          </a>
-        )}
+        <div className="flex items-start gap-2 flex-wrap">
+          {journal && !marked && (
+            <a href={QUICKBOOKS_URL} target="_blank" rel="noreferrer" className="btn-secondary">
+              Open QuickBooks ↗
+            </a>
+          )}
+          <Popover label="If the import fails" className="self-start">
+            <ImportTroubleshooting />
+          </Popover>
+        </div>
       </CloseStep>
 
       <CloseStep

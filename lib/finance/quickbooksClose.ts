@@ -353,6 +353,21 @@ function moneyCents(cell: string): number | null {
 }
 
 /**
+ * An account label as QuickBooks prints it, into its name and its own number.
+ * With account numbers on, QuickBooks puts the number in front of the whole
+ * path ("1020 Cash & Bank Accounts:Chase") or in front of every part of it
+ * ("1000 Cash & Bank Accounts:1020 Chase"). Either way the account's own
+ * number is the one on its last part when that has one, else the leading one.
+ * Reading the leading number alone would book every sub-account to its parent.
+ */
+export function splitNumberedName(label: string): { name: string; accountNumber: string | null } {
+  const parts = label.split(":").map((p) => p.trim());
+  const numbered = parts.map((p) => /^(\d{3,6})\s+(.+)$/.exec(p));
+  const own = numbered[numbered.length - 1] ?? numbered[0];
+  return { name: parts.map((p, i) => numbered[i]?.[2].trim() ?? p).join(":"), accountNumber: own?.[1] ?? null };
+}
+
+/**
  * Reads QuickBooks' Trial Balance report as exported to CSV: a few title rows,
  * then one row per account as name, debit, credit, then a total. Rows that are
  * not an account with an amount (titles, the column header, the total, the
@@ -372,12 +387,10 @@ export function parseTrialBalance(csv: string): TrialBalanceRow[] {
     const credit = moneyCents(cells[2]);
     if (debit === null || credit === null) continue;
     if (debit === 0 && credit === 0 && cells[1] === "" && cells[2] === "") continue;
-    const numbered = /^(\d{3,6})\s+(.+)$/.exec(label);
     // A negative figure in a column is a balance on the other side.
     const net = debit - credit;
     rows.push({
-      name: (numbered ? numbered[2] : label).trim(),
-      accountNumber: numbered ? numbered[1] : null,
+      ...splitNumberedName(label),
       debitCents: net > 0 ? net : 0,
       creditCents: net < 0 ? -net : 0,
     });
@@ -403,14 +416,19 @@ export function parseTrialBalance(csv: string): TrialBalanceRow[] {
 export function matchTrialBalance(rows: TrialBalanceRow[], accounts: AccountRef[], leaveAlone: Set<string>): TrialBalanceLine[] {
   const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
   const leaf = (v: string) => norm(v.split(":").pop() ?? v);
-  const byNumber = new Map(accounts.filter((a) => a.accountNumber).map((a) => [a.accountNumber as string, a]));
+  // Two chart accounts can share a number (4999 does). A number only settles
+  // the match when it is one account's alone; otherwise the name decides.
+  const byNumber = new Map<string, AccountRef[]>();
+  for (const a of accounts) if (a.accountNumber) byNumber.set(a.accountNumber, [...(byNumber.get(a.accountNumber) ?? []), a]);
   const byName = new Map(accounts.map((a) => [norm(a.accountName), a]));
   const byLeaf = new Map<string, AccountRef[]>();
   for (const a of accounts) byLeaf.set(leaf(a.accountName), [...(byLeaf.get(leaf(a.accountName)) ?? []), a]);
 
   return rows.map((row) => {
     const leafHits = byLeaf.get(leaf(row.name)) ?? [];
-    const account = (row.accountNumber ? byNumber.get(row.accountNumber) : undefined) ?? byName.get(norm(row.name)) ?? (leafHits.length === 1 ? leafHits[0] : undefined);
+    const numberHits = row.accountNumber ? byNumber.get(row.accountNumber) ?? [] : [];
+    const sameNumber = numberHits.length === 1 ? numberHits[0] : numberHits.find((a) => norm(a.accountName) === norm(row.name)) ?? numberHits.find((a) => leaf(a.accountName) === leaf(row.name));
+    const account = sameNumber ?? byName.get(norm(row.name)) ?? (leafHits.length === 1 ? leafHits[0] : undefined);
     if (!account) return { ...row, coaId: null, signedCents: 0, ignored: false };
     if (leaveAlone.has(account.id)) return { ...row, coaId: account.id, signedCents: 0, ignored: true };
     const net = row.debitCents - row.creditCents;
@@ -453,15 +471,47 @@ function money(cents: number): string {
   return cents === 0 ? "" : (cents / 100).toFixed(2);
 }
 
+/**
+ * QuickBooks will not take a journal line on Accounts Receivable without a
+ * customer, or on Accounts Payable without a supplier: the import stops on the
+ * line. The entry carries one balance for each, not who owes it, so both get a
+ * stand-in that has to exist in QuickBooks before the import. Two names,
+ * because QuickBooks will not let a customer and a supplier share one.
+ */
+export const CLOSE_CUSTOMER_NAME = "TPB Close Customer";
+export const CLOSE_VENDOR_NAME = "TPB Close Vendor";
+
+/** The stand-in a line needs in QuickBooks' Name column; "" for every other account. */
+export function partyNameFor(line: Pick<JournalLine, "coaId" | "account">, sectionById: Map<string, string>): string {
+  const section = line.coaId ? sectionById.get(line.coaId) : undefined;
+  // A QuickBooks-only line has no chart account to ask, so its name is all there is to go on.
+  if (section === "ar" || (!section && /accounts receivable/i.test(line.account))) return CLOSE_CUSTOMER_NAME;
+  if (section === "ap" || (!section && /accounts payable/i.test(line.account))) return CLOSE_VENDOR_NAME;
+  return "";
+}
+
+/**
+ * An account as QuickBooks' journal import will take it: the account's own
+ * number, a space, then its full path -- "1020 Cash & Bank Accounts:Chase
+ * Operating Account". QuickBooks has account numbers switched on, and with
+ * them on it refuses the bare name, the last part alone, and a path with a
+ * number on each part. Found by importing each spelling on 2026-12-24; this was
+ * the only one it accepted, for a top-level account and a nested one alike.
+ */
+export function quickbooksAccountName(line: Pick<JournalLine, "account" | "accountNumber">): string {
+  return line.accountNumber ? `${line.accountNumber} ${line.account}` : line.account;
+}
+
 /** QuickBooks Online's journal-entry import layout: one row per line, one journal number throughout. */
-export function journalCsv(journal: Journal): string {
+export function journalCsv(journal: Journal, accounts: Pick<AccountRef, "id" | "statementSection">[] = []): string {
   const [y, m, d] = journal.periodEnd.split("-");
   const date = `${m}/${d}/${y}`;
   const memo = `Month-end close ${journal.periodEnd.slice(0, 7)} from TPB Internal`;
+  const sectionById = new Map(accounts.map((a) => [a.id, a.statementSection]));
   const rows = journal.lines.map((l) =>
-    [journal.journalNo, date, l.account, money(l.debitCents), money(l.creditCents), memo].map(csvCell).join(","),
+    [journal.journalNo, date, quickbooksAccountName(l), money(l.debitCents), money(l.creditCents), memo, partyNameFor(l, sectionById)].map(csvCell).join(","),
   );
-  return ["Journal No,Journal Date,Account Name,Debits,Credits,Description", ...rows].join("\n") + "\n";
+  return ["Journal No,Journal Date,Account Name,Debits,Credits,Description,Name", ...rows].join("\n") + "\n";
 }
 
 interface StateEvent { period_end: string; action: "closed" | "reopened"; created_at: string }
@@ -714,8 +764,20 @@ export async function saveTrialBalance(admin: AdminClient, csv: string, fileName
   const [accounts, retained] = await Promise.all([loadAccounts(admin), retainedEarningsAccounts(admin)]);
   const suspense = accounts.find((a) => a.accountNumber === SUSPENSE_ACCOUNT_NUMBER);
   if (suspense) retained.add(suspense.id);
-  const lines = matchTrialBalance(parseTrialBalance(csv), accounts, retained);
+  return storeStartingPoint(admin, matchTrialBalance(parseTrialBalance(csv), accounts, retained), fileName, actorId);
+}
 
+/**
+ * Records that QuickBooks holds nothing at the starting month: it was reset, or
+ * a new company was opened. Stored as a trial balance with no accounts, so the
+ * starting entry is the app's whole position and everything after reads it the
+ * same way as an uploaded file.
+ */
+export async function saveEmptyStartingPoint(admin: AdminClient, actorId: string): Promise<StoredTrialBalance> {
+  return storeStartingPoint(admin, [], null, actorId);
+}
+
+async function storeStartingPoint(admin: AdminClient, lines: TrialBalanceLine[], fileName: string | null, actorId: string): Promise<StoredTrialBalance> {
   const { error } = await admin
     .from("quickbooks_trial_balances")
     .upsert({ period_end: BASELINE_PERIOD, file_name: fileName, lines, uploaded_by: actorId, uploaded_at: new Date().toISOString() }, { onConflict: "period_end" });
