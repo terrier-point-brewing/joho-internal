@@ -62,7 +62,7 @@ export function totalUnassigned(lines: UnassignedLines | null | undefined): numb
 const CANDIDATE_FLOWS = ["unclassified", ...FLOW_TYPES.filter((f) => f.needsAccount).map((f) => f.key)];
 
 /** Which of `ids` appear in `column` of `table`. */
-async function idsPresentIn(supabase: AdminClient, table: string, column: string, ids: string[]): Promise<Set<string>> {
+export async function idsPresentIn(supabase: AdminClient, table: string, column: string, ids: string[]): Promise<Set<string>> {
   const present = new Set<string>();
   for (const part of chunk(ids, IN_FILTER_CHUNK)) {
     const { data, error } = await supabase.from(table).select(column).in(column, part);

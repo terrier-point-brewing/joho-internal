@@ -488,12 +488,13 @@ export async function syncExpenseRecords(
       ruleByAccountId,
       ruleByCounterparty,
     );
-    if (resolved.chart_of_accounts_id) mapped++;
+    const kept = keepAccountRampNoLongerReports(rec, prior, resolved);
+    if (kept.chart_of_accounts_id) mapped++;
     else unmapped++;
     return {
       ...toExpenseRow(rec),
-      chart_of_accounts_id: resolved.chart_of_accounts_id,
-      mapping_source:       resolved.mapping_source,
+      chart_of_accounts_id: kept.chart_of_accounts_id,
+      mapping_source:       kept.mapping_source,
       synced_at:            syncedAt,
     };
   });
@@ -512,6 +513,30 @@ export async function syncExpenseRecords(
     new_rules:          newRules.length,
     auto_matched_rules: autoMatched,
   };
+}
+
+/**
+ * An import never takes an account away from a card charge, bill line or
+ * reimbursement that has one.
+ *
+ * Those rows get their account from the category Ramp reports, and Ramp stopped
+ * reporting one the day its connection to QuickBooks was switched off
+ * (2026-12-23) -- on rows it had coded months earlier too. Read plainly, that
+ * is "this row has no category", and the next import would have emptied the
+ * account on every such row in its window, closed months included. So when the
+ * record arrives with no category and nothing else resolves it, the account the
+ * row already has stays, as a pin.
+ *
+ * Bank lines are left alone: theirs comes from a counterparty rule, and a rule
+ * that now says "handled elsewhere" is meant to clear the account.
+ */
+export function keepAccountRampNoLongerReports(
+  rec: { external_account_id: string | null; counterparty_key: string | null },
+  prior: { mapping_source: MappingSource; chart_of_accounts_id: string | null } | undefined,
+  resolved: { chart_of_accounts_id: string | null; mapping_source: MappingSource },
+): { chart_of_accounts_id: string | null; mapping_source: MappingSource } {
+  if (resolved.chart_of_accounts_id || rec.external_account_id || rec.counterparty_key || !prior?.chart_of_accounts_id) return resolved;
+  return { chart_of_accounts_id: prior.chart_of_accounts_id, mapping_source: "manual" };
 }
 
 /** Back-compat: sync a batch of Ramp card transactions. */

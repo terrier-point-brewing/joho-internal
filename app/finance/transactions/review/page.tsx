@@ -6,16 +6,17 @@
 // line. This one is the short list of rows somebody still has to answer, sorted
 // by what the answer is:
 //
-//   Needs a category — Ramp spend with no QuickBooks category. Pick the account
-//                      here and it is written to Ramp, which carries it to
-//                      QuickBooks. Where history makes the account obvious it
-//                      is already filled in.
-//   Ready to send    — coded spend Ramp has not been told is reviewed.
-//   Open bills       — entered and not paid. Approving and paying stays in Ramp.
-//   Duplicates       — the same payment recorded twice (./DuplicatesPanel).
+//   Needs an account     — Ramp spend with no account. Pick it here and it is
+//                          saved on the row in this app; nothing goes to Ramp.
+//                          Where the vendor's history offers an account it is
+//                          already filled in.
+//   Picked automatically — card charges the import gave an account because the
+//                          vendor has only ever gone to one. Here for a look.
+//   Open bills           — entered and not paid. Approving and paying stays in Ramp.
+//   Duplicates           — the same payment recorded twice (./DuplicatesPanel).
 //
-// The queue itself is lib/finance/spendReview.ts; what can and cannot be coded
-// from here, and why, is lib/finance/rampCoding.ts.
+// The queue itself is lib/finance/spendReview.ts; saving a pick is
+// lib/finance/appCoding.ts.
 
 import { Suspense, useState } from "react";
 import Link from "next/link";
@@ -31,13 +32,12 @@ import type { OpenBill, ReviewRow, SpendReview } from "@/lib/finance/spendReview
 import { isTrusted } from "@/lib/finance/spendReview";
 import ButtonGroup from "@/app/components/ButtonGroup";
 import Banner from "@/app/components/ui/Banner";
-import ConfirmDialog from "@/app/components/ui/ConfirmDialog";
-import AccountSelect, { shortAccountName, type CoARef } from "../../AccountSelect";
+import AccountSelect, { type CoARef } from "../../AccountSelect";
 import { LedgerTable, Th, Td } from "../components/LedgerTable";
 import DuplicatesPanel from "./DuplicatesPanel";
 
-type View = "category" | "send" | "bills" | "duplicates";
-const VIEWS: View[] = ["category", "send", "bills", "duplicates"];
+type View = "category" | "auto" | "bills" | "duplicates";
+const VIEWS: View[] = ["category", "auto", "bills", "duplicates"];
 
 const KIND_LABEL: Record<ReviewRow["kind"], string> = { card: "Card", bill: "Bill", reimbursement: "Reimbursement" };
 const RAMP_URL = "https://app.ramp.com";
@@ -74,19 +74,22 @@ function VendorCell({ row }: { row: Pick<ReviewRow, "merchant_name" | "memo" | "
   );
 }
 
-// ── Needs a category ─────────────────────────────────────────────────────────
+// ── Needs an account, and picked automatically ───────────────────────────────
 
-function CategoryRow({
-  row, accounts, canManage, onCoded,
+/** One row with an account picker. `confirming` rows already have an account and are here to be looked over. */
+function AccountRow({
+  row, accounts, canManage, confirming, onCoded,
 }: {
-  row: ReviewRow; accounts: CoARef[]; canManage: boolean; onCoded: () => Promise<unknown>;
+  row: ReviewRow; accounts: CoARef[]; canManage: boolean; confirming: boolean; onCoded: () => Promise<unknown>;
 }) {
-  const [picked, setPicked] = useState<string | null>(row.suggestion?.chart_of_accounts_id ?? null);
+  const start = row.chart_of_accounts_id ?? row.suggestion?.chart_of_accounts_id ?? null;
+  const [picked, setPicked] = useState<string | null>(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const usingSuggestion = !!row.suggestion && picked === row.suggestion.chart_of_accounts_id;
+  const unchanged = confirming && picked === row.chart_of_accounts_id;
 
-  async function send() {
+  async function save() {
     if (!picked) return;
     setBusy(true); setError(null);
     try {
@@ -106,49 +109,65 @@ function CategoryRow({
       {/* Picker and its button share a cell: as two columns they pushed the
           button off a laptop-width screen. */}
       <Td>
-        {row.blocker ? (
-          <div className="flex items-start gap-2 w-80">
-            <p className="text-2xs text-muted flex-1 min-w-0">{row.blocker}</p>
-            <a href={RAMP_URL} target="_blank" rel="noreferrer" className="btn-secondary shrink-0">Open Ramp</a>
+        <div className="w-80">
+          <div className="flex items-start gap-2">
+            <AccountSelect
+              value={picked}
+              onChange={(id) => { setPicked(id); setError(null); }}
+              accounts={accounts}
+              placeholder="— choose an account —"
+              className="flex-1 min-w-0"
+            />
+            {canManage && (
+              <button type="button" className={unchanged ? "btn-secondary shrink-0" : "btn-primary shrink-0"} disabled={!picked || busy} onClick={save}>
+                {busy ? "Saving…" : unchanged ? "Looks right" : "Save"}
+              </button>
+            )}
           </div>
-        ) : (
-          <div className="w-80">
-            <div className="flex items-start gap-2">
-              <AccountSelect
-                value={picked}
-                onChange={(id) => { setPicked(id); setError(null); }}
-                accounts={accounts}
-                placeholder="— choose an account —"
-                className="flex-1 min-w-0"
-              />
-              {canManage && (
-                <button type="button" className="btn-primary shrink-0" disabled={!picked || busy} onClick={send}>
-                  {busy ? "Sending…" : "Send to Ramp"}
-                </button>
-              )}
-            </div>
-            <div>
-              {usingSuggestion && (
-                <p className="text-2xs text-muted mt-1">
-                  {row.suggestion!.tier === "likely" ? "A guess: " : ""}{row.suggestion!.reason}
-                </p>
-              )}
-              {usingSuggestion && row.suggestionProblem && <p className="text-2xs text-danger mt-1">{row.suggestionProblem}</p>}
-              {error && <p className="text-2xs text-danger mt-1" role="alert">{error}</p>}
-            </div>
+          <div>
+            {usingSuggestion && (
+              <p className="text-2xs text-muted mt-1">
+                {row.suggestion!.tier === "likely" ? "A guess: " : ""}{row.suggestion!.reason}
+              </p>
+            )}
+            {confirming && row.auto_coded_reason && <p className="text-2xs text-muted mt-1">{row.auto_coded_reason}</p>}
+            {error && <p className="text-2xs text-danger mt-1" role="alert">{error}</p>}
           </div>
-        )}
+        </div>
       </Td>
     </tr>
   );
 }
 
-function NeedsCategory({
+function AccountTable({
+  rows, accounts, canManage, confirming, refresh,
+}: {
+  rows: ReviewRow[]; accounts: CoARef[]; canManage: boolean; confirming: boolean; refresh: () => Promise<unknown>;
+}) {
+  return (
+    <LedgerTable
+      fill
+      head={
+        <>
+          <Th label="Date" />
+          <Th label="Vendor" />
+          <Th label="Amount" align="right" />
+          <Th label="Account" />
+        </>
+      }
+    >
+      {rows.map((row) => (
+        <AccountRow key={row.id} row={row} accounts={accounts} canManage={canManage} confirming={confirming} onCoded={refresh} />
+      ))}
+    </LedgerTable>
+  );
+}
+
+function NeedsAccount({
   rows, accounts, canManage, refresh,
 }: {
   rows: ReviewRow[]; accounts: CoARef[]; canManage: boolean; refresh: () => Promise<unknown>;
 }) {
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<{ coded: number; failed: { merchant_name: string | null; error: string }[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -162,25 +181,28 @@ function NeedsCategory({
     } catch (err) {
       setError(err instanceof Error ? err.message : "That did not go through.");
     } finally {
-      setBusy(false); setConfirming(false);
+      setBusy(false);
     }
   }
 
-  if (rows.length === 0 && !outcome) return <Empty>Every Ramp transaction, bill and reimbursement has a category.</Empty>;
+  if (rows.length === 0 && !outcome) return <Empty>Every Ramp transaction, bill and reimbursement has an account.</Empty>;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-4">
       {canManage && trusted > 0 && (
-        <div className="flex justify-end gap-2 mb-4">
-          <button type="button" className="btn-primary" disabled={busy} onClick={() => setConfirming(true)}>
-            Send {trusted} suggested to Ramp
+        <div className="flex items-center justify-end gap-3 mb-4">
+          <span className="text-2xs text-muted">
+            {trusted} card charge{trusted === 1 ? " is" : "s are"} from a vendor that has only ever gone to one account. The next Ramp import picks {trusted === 1 ? "it" : "them"} by itself.
+          </span>
+          <button type="button" className="btn-primary" disabled={busy} onClick={codeAll}>
+            {busy ? "Picking…" : `Pick ${trusted === 1 ? "it" : `those ${trusted}`} now`}
           </button>
         </div>
       )}
       {error && <Banner className="mb-4">{error}</Banner>}
       {outcome && (
         <Banner tone={outcome.failed.length > 0 ? "danger" : "success"} className="mb-4">
-          {outcome.coded} sent to Ramp.
+          {outcome.coded} picked automatically. They are listed under “Picked automatically” for a look.
           {outcome.failed.length > 0 && (
             <ul className="mt-1 list-disc pl-5">
               {outcome.failed.map((f, i) => <li key={i}>{f.merchant_name ?? "A row"}: {f.error}</li>)}
@@ -188,124 +210,24 @@ function NeedsCategory({
           )}
         </Banner>
       )}
-      {rows.length > 0 && (
-        <LedgerTable
-          fill
-          head={
-            <>
-              <Th label="Date" />
-              <Th label="Vendor" />
-              <Th label="Amount" align="right" />
-              <Th label="Account" />
-            </>
-          }
-        >
-          {rows.map((row) => (
-            <CategoryRow key={row.id} row={row} accounts={accounts} canManage={canManage} onCoded={refresh} />
-          ))}
-        </LedgerTable>
-      )}
-      {confirming && (
-        <ConfirmDialog
-          title={`Send ${trusted} suggested to Ramp?`}
-          message={
-            <>
-              Each of these {trusted} rows gets the account shown beside it written to Ramp as its QuickBooks category.
-              They are the rows this app already books to an account, and card charges from a vendor that has only ever gone to one.
-              Bills and rows marked as a guess are left for you.
-            </>
-          }
-          confirmLabel="Send to Ramp"
-          tone="primary"
-          busy={busy}
-          onConfirm={codeAll}
-          onCancel={() => setConfirming(false)}
-        />
-      )}
+      {rows.length > 0 && <AccountTable rows={rows} accounts={accounts} canManage={canManage} confirming={false} refresh={refresh} />}
     </div>
   );
 }
 
-// ── Ready to send ────────────────────────────────────────────────────────────
-
-function ReadyToSend({
-  review, accountName, canManage, refresh,
+function PickedAutomatically({
+  rows, accounts, canManage, refresh,
 }: {
-  review: SpendReview; accountName: (id: string | null) => string; canManage: boolean; refresh: () => Promise<unknown>;
+  rows: ReviewRow[]; accounts: CoARef[]; canManage: boolean; refresh: () => Promise<unknown>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<{ marked: number; failed: { expense_id: string; error: string }[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const rows = review.readyToSend;
-  const vendorById = new Map(rows.map((r) => [r.id, r.merchant_name]));
-
-  async function sendAll() {
-    setBusy(true); setError(null); setOutcome(null);
-    try {
-      setOutcome(await post("/api/finance/review/ready-to-sync"));
-      await refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "That did not go through.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const waiting = [
-    review.onItsWay > 0 && `${review.onItsWay} already marked and waiting for Ramp's next push to QuickBooks.`,
-    review.billsToPush > 0 && `${review.billsToPush} coded bill${review.billsToPush === 1 ? "" : "s"} still to push: Ramp only sends a bill from its own screen.`,
-  ].filter(Boolean) as string[];
-
+  if (rows.length === 0) return <Empty>No account has been picked automatically that still needs a look.</Empty>;
   return (
     <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-4">
-      {canManage && rows.length > 0 && (
-        <div className="flex justify-end gap-2 mb-4">
-          <button type="button" className="btn-primary" disabled={busy} onClick={sendAll}>
-            {busy ? "Sending…" : `Mark all ${rows.length} ready for QuickBooks`}
-          </button>
-        </div>
-      )}
-      {error && <Banner className="mb-4">{error}</Banner>}
-      {outcome && (
-        <Banner tone={outcome.failed.length > 0 ? "danger" : "success"} className="mb-4">
-          {outcome.marked} marked ready. Ramp sends them on its next push to QuickBooks.
-          {outcome.failed.length > 0 && (
-            <ul className="mt-1 list-disc pl-5">
-              {outcome.failed.map((f) => <li key={f.expense_id}>{vendorById.get(f.expense_id) ?? "A row"}: {f.error}</li>)}
-            </ul>
-          )}
-        </Banner>
-      )}
-      {waiting.length > 0 && (
-        <Banner tone="info" className="mb-4">
-          {waiting.map((line) => <div key={line}>{line}</div>)}
-          {review.billsToPush > 0 && <a href={RAMP_URL} target="_blank" rel="noreferrer" className="underline">Open Ramp</a>}
-        </Banner>
-      )}
-      {rows.length === 0 ? (
-        <Empty>Nothing coded is waiting to be marked ready.</Empty>
-      ) : (
-        <LedgerTable
-          fill
-          head={
-            <>
-              <Th label="Date" />
-              <Th label="Vendor" />
-              <Th label="Amount" align="right" />
-              <Th label="Account" />
-            </>
-          }
-        >
-          {rows.map((row) => (
-            <tr key={row.id} className="border-b border-line last:border-0 hover:bg-surface-mid/30 align-top">
-              <Td className="whitespace-nowrap text-body">{row.accounting_date ? fmtDateLong(row.accounting_date) : "—"}</Td>
-              <Td><VendorCell row={row} /></Td>
-              <Td align="right" className="font-mono tabular-nums text-strong whitespace-nowrap">{formatCurrencyCents(Math.abs(row.amount_cents))}</Td>
-              <Td className="text-body">{accountName(row.chart_of_accounts_id)}</Td>
-            </tr>
-          ))}
-        </LedgerTable>
-      )}
+      <Banner tone="info" className="mb-4">
+        The Ramp import gave these card charges an account because the vendor has only ever gone to that one. Press
+        “Looks right” to take a row off this list, or choose another account and save.
+      </Banner>
+      <AccountTable rows={rows} accounts={accounts} canManage={canManage} confirming refresh={refresh} />
     </div>
   );
 }
@@ -380,8 +302,6 @@ function ReviewTab() {
     await qc.invalidateQueries({ queryKey: ["finance", "expenses"] });
   }
 
-  const nameById = new Map(accounts.map((a) => [a.id, a.account_name]));
-  const accountName = (id: string | null) => (id && nameById.has(id) ? shortAccountName(nameById.get(id)!) : "—");
   const count = (n: number | undefined) => (review ? ` (${n ?? 0})` : "");
 
   return (
@@ -393,8 +313,8 @@ function ReviewTab() {
           activeKey={view}
           onSelect={(key) => router.replace(key === "category" ? "/finance/transactions/review" : `/finance/transactions/review?view=${key}`)}
           tabs={[
-            { key: "category",   label: `Needs a category${count(review?.needsCategory.length)}` },
-            { key: "send",       label: `Ready to send${count(review?.readyToSend.length)}` },
+            { key: "category",   label: `Needs an account${count(review?.needsAccount.length)}` },
+            { key: "auto",       label: `Picked automatically${count(review?.pickedAutomatically.length)}` },
             { key: "bills",      label: `Open bills${count(review?.openBills.length)}` },
             { key: "duplicates", label: `Duplicates${count(review?.duplicates)}` },
           ]}
@@ -418,9 +338,9 @@ function ReviewTab() {
       ) : isLoading || !review ? (
         <div className="flex-1 flex items-center justify-center"><p className="text-xs text-muted">Loading…</p></div>
       ) : view === "category" ? (
-        <NeedsCategory rows={review.needsCategory} accounts={accounts} canManage={canManage} refresh={refresh} />
-      ) : view === "send" ? (
-        <ReadyToSend review={review} accountName={accountName} canManage={canManage} refresh={refresh} />
+        <NeedsAccount rows={review.needsAccount} accounts={accounts} canManage={canManage} refresh={refresh} />
+      ) : view === "auto" ? (
+        <PickedAutomatically rows={review.pickedAutomatically} accounts={accounts} canManage={canManage} refresh={refresh} />
       ) : (
         <OpenBills bills={review.openBills} />
       )}

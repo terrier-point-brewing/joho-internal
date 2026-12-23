@@ -12,6 +12,7 @@ import { partitionBankLines, syncBankLedger, buildBillTotals, selectPrunableExpe
 import { classifyTransfers, transferToLedgerRecord } from "./transferLedger";
 import { matchAllPendingPeriods } from "./payrollMatching";
 import { syncRampGlAccounts } from "./rampGlAccounts";
+import { codeTrustedSuggestions } from "./spendReview";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { chunk } from "@/lib/utils/chunk";
 
@@ -118,7 +119,18 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     glAccounts = { synced: 0, error: err instanceof Error ? err.message : String(err) };
   }
 
-  return { ...expenses, bank, pruned, payrollMatched, billsSettled, glAccounts };
+  // Card charges from a vendor that has only ever gone to one account get that
+  // account now, marked as picked automatically for the Review queue. Last and
+  // best-effort: a guess must never cost a day of movements.
+  let autoCoded: { coded: number; failed: number; error?: string };
+  try {
+    const picked = await codeTrustedSuggestions(supabase);
+    autoCoded = { coded: picked.coded, failed: picked.failed.length };
+  } catch (err) {
+    autoCoded = { coded: 0, failed: 0, error: err instanceof Error ? err.message : String(err) };
+  }
+
+  return { ...expenses, bank, pruned, payrollMatched, billsSettled, glAccounts, autoCoded };
 }
 
 /**

@@ -283,7 +283,8 @@ export async function PATCH(req: NextRequest) {
 
   const { data, error } = await supabase
     .from("expenses")
-    .update({ chart_of_accounts_id: coaId, mapping_source: source })
+    // A person choosing takes the row over from an automatic pick.
+    .update({ chart_of_accounts_id: coaId, mapping_source: source, auto_coded_at: null, auto_coded_reason: null })
     .eq("id", body.id)
     .select("id, chart_of_accounts_id, mapping_source")
     .single();
