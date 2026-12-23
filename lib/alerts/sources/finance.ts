@@ -397,7 +397,7 @@ export const quickbooksClose: AlertSource = {
       key: `quickbooks-close:${periodEnd}`,
       title: `${formatPeriodLabel(periodEnd)} is closed here but not in QuickBooks`,
       detail: isStartingPeriod(periodEnd)
-        ? "This is the starting month. Upload QuickBooks' trial balance, then import the starting entry. Steps 7 to 9."
+        ? "This is the starting month. Tell the app what QuickBooks holds (its trial balance), then import the starting entry. Steps 7 to 9."
         : "Prepare its journal, import it into QuickBooks, then record it. Steps 7 to 9.",
       href: `/finance/period-close/${periodEnd}`,
       severity: agedSeverity(periodEnd, today, 45),

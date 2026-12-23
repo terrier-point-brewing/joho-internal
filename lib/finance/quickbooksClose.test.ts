@@ -5,6 +5,10 @@ import {
   journalKindFor,
   matchTrialBalance,
   parseTrialBalance,
+  partyNameFor,
+  splitNumberedName,
+  CLOSE_CUSTOMER_NAME,
+  CLOSE_VENDOR_NAME,
   quickbooksOnlyLines,
   trialBalanceRecorded,
   openingInventoryCents,
@@ -132,10 +136,26 @@ describe("buildCatchUpJournal", () => {
 describe("journalCsv", () => {
   it("writes QuickBooks' journal import layout, one journal number throughout", () => {
     const rows = journalCsv(build("2026-12-31", DEC, [], "baseline")).trimEnd().split("\n");
-    expect(rows[0]).toBe("Journal No,Journal Date,Account Name,Debits,Credits,Description");
-    expect(rows[1]).toBe("TPB-2026-12-BASE,12/31/2026,Chase Checking,500.00,,Month-end close 2026-12 from TPB Internal");
-    expect(rows[3]).toBe("TPB-2026-12-BASE,12/31/2026,REVENUE:Taproom Sales,,1000.00,Month-end close 2026-12 from TPB Internal");
+    expect(rows[0]).toBe("Journal No,Journal Date,Account Name,Debits,Credits,Description,Name");
+    expect(rows[1]).toBe("TPB-2026-12-BASE,12/31/2026,Chase Checking,500.00,,Month-end close 2026-12 from TPB Internal,");
+    expect(rows[3]).toBe("TPB-2026-12-BASE,12/31/2026,REVENUE:Taproom Sales,,1000.00,Month-end close 2026-12 from TPB Internal,");
     expect(rows).toHaveLength(5);
+  });
+
+  it("names a stand-in customer or supplier on receivable and payable lines, which QuickBooks refuses without one", () => {
+    const accounts: AccountRef[] = [...ACCOUNTS, { id: "ar", accountName: "Accounts receivable", accountNumber: "1100", statementSection: "ar" }];
+    const sections = new Map(accounts.map((a) => [a.id, a.statementSection]));
+    expect(partyNameFor({ coaId: "ar", account: "Accounts receivable" }, sections)).toBe(CLOSE_CUSTOMER_NAME);
+    expect(partyNameFor({ coaId: "ap", account: "Accounts Payable" }, sections)).toBe(CLOSE_VENDOR_NAME);
+    expect(partyNameFor({ coaId: "cash", account: "Chase Checking" }, sections)).toBe("");
+    // An account only QuickBooks has is judged by its name.
+    expect(partyNameFor({ coaId: null, account: "Accounts Payable (A/P)" }, sections)).toBe(CLOSE_VENDOR_NAME);
+    expect(partyNameFor({ coaId: null, account: "Uncategorized Expense" }, sections)).toBe("");
+
+    const standing: Standing = { byAccount: new Map([["cash", 50000], ["ap", -50000]]), unmappedCents: 0 };
+    const journal = buildCatchUpJournal({ periodEnd: "2026-12-31", kind: "baseline", standing, recorded: new Map(), accounts });
+    const rows = journalCsv(journal, accounts).trimEnd().split("\n");
+    expect(rows[2]).toBe(`TPB-2026-12-BASE,12/31/2026,Accounts Payable,,500.00,Month-end close 2026-12 from TPB Internal,${CLOSE_VENDOR_NAME}`);
   });
 });
 
@@ -311,6 +331,27 @@ describe("QuickBooks' trial balance as the starting point", () => {
     ]);
     expect(rows[0]).toMatchObject({ accountNumber: "1020", debitCents: 150000, creditCents: 0 });
     expect(rows[1]).toMatchObject({ accountNumber: null, debitCents: 0, creditCents: 30000 });
+  });
+
+  it("takes the account's own number, wherever QuickBooks prints it", () => {
+    expect(splitNumberedName("1020 Cash & Bank Accounts:Chase Operating Account")).toEqual({ name: "Cash & Bank Accounts:Chase Operating Account", accountNumber: "1020" });
+    // A number on every part: the last one is the account's, not its parent's.
+    expect(splitNumberedName("1000 Cash & Bank Accounts:1020 Chase Operating Account")).toEqual({ name: "Cash & Bank Accounts:Chase Operating Account", accountNumber: "1020" });
+    expect(splitNumberedName("Ramp Card")).toEqual({ name: "Ramp Card", accountNumber: null });
+
+    const rows = parseTrialBalance(",Debit,Credit\n1000 Cash & Bank Accounts:1020 Chase Operating Account,100.00,\n6100 Payroll:6110 Wages,,100.00");
+    const hit = matchTrialBalance(rows, accounts, new Set());
+    expect(hit.map((l) => l.coaId)).toEqual(["chase", "wages"]);
+  });
+
+  it("lets the name decide when two chart accounts share a number", () => {
+    const twins: AccountRef[] = [
+      { id: "refunds", accountName: "Sales Returns & Refunds", accountNumber: "4999", statementSection: "revenue" },
+      { id: "unapplied", accountName: "Unapplied Cash Payment Income", accountNumber: "4999", statementSection: "revenue" },
+      { id: "cash", accountName: "Chase", accountNumber: "1020", statementSection: "bank" },
+    ];
+    const rows = parseTrialBalance(",Debit,Credit\n4999 Sales Returns & Refunds,70.00,\n4999 Unapplied Cash Payment Income,,20.00\n1020 Chase,,50.00");
+    expect(matchTrialBalance(rows, twins, new Set()).map((l) => l.coaId)).toEqual(["refunds", "unapplied", "cash"]);
   });
 
   it("refuses a file that is not a trial balance", () => {
