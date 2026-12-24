@@ -199,6 +199,12 @@ export async function expandSources(
   declared: DeclaredSource[],
   /** True when `periodEnd` is older than the month currently being closed. */
   historical = false,
+  /**
+   * Accounts that already hold a figure for a month that has ENDED. A method
+   * that can only answer for today (the inventory shelf) is not asked again
+   * for these: see resolveDeclaredSource. Only the snapshot passes it.
+   */
+  captured: ReadonlySet<string> = new Set(),
 ): Promise<ExpandedSources> {
   // One cache for the whole pass. Running the accounts concurrently is what
   // makes it necessary as well as possible: taxAccrual's collections scan is
@@ -211,6 +217,7 @@ export async function expandSources(
       { supabase, periodEnd, coaId: source.coaId, config: source.config, shared },
       source,
       historical,
+      captured.has(source.coaId),
     ),
   );
 
@@ -229,6 +236,11 @@ export async function expandSources(
     switch (outcome.kind) {
       case "excluded":
         excluded.push(source.coaId);
+        failedAccounts.add(source.coaId);
+        break;
+      case "kept":
+        // Not written, so the stored row stands; and not reported, because
+        // nothing is missing -- the account has its month-end figure.
         failedAccounts.add(source.coaId);
         break;
       case "failed":
@@ -254,6 +266,7 @@ type SourceOutcome =
   | { kind: "steps"; steps: { providerKey: string; cents: number | null }[] }
   | { kind: "empty" }
   | { kind: "excluded" }
+  | { kind: "kept" }
   | { kind: "failed"; errors: string[] };
 
 /**
@@ -266,12 +279,26 @@ async function resolveDeclaredSource(
   ctx: BalanceContext,
   source: DeclaredSource,
   historical: boolean,
+  /**
+   * The month has ended and this account already holds a figure for it.
+   *
+   * A current-state method asked again would answer with TODAY's shelf and
+   * overwrite the figure captured just after the month end. Closing November
+   * again on 23 December did exactly that: November's inventory became the
+   * 23 December shelf, three weeks of December stock movement landed in
+   * November's profit, and -- because retained earnings reads the stored
+   * inventory rows, which that same run was about to replace -- the month
+   * closed $143.70 out of balance. The first capture after a month end is the
+   * closest this method ever gets to that month end, so it is kept. A count
+   * corrected afterwards is entered as a stated balance, which still wins.
+   */
+  captured: boolean,
 ): Promise<SourceOutcome> {
   try {
     const method = getMethod(source.providerKey);
     if (method) {
       // Checked before the method runs, not after: the point is not to ask.
-      if (historical && stepsDependOnCurrentState(method.steps.map((s) => s.providerKey))) {
+      if ((historical || captured) && stepsDependOnCurrentState(method.steps.map((s) => s.providerKey))) {
         // The exclusion refuses to GUESS about an older month; it must not
         // also refuse an operator's stated month-end figure. The close
         // checklist collects exactly these balances (a 1040 task for May asks
@@ -282,7 +309,7 @@ async function resolveDeclaredSource(
         if (stated !== null) {
           return { kind: "steps", steps: [{ providerKey: STATED_BALANCE_KEY, cents: stated }] };
         }
-        return { kind: "excluded" };
+        return { kind: historical ? "excluded" : "kept" };
       }
       const outcome = await runMethod(method, ctx);
       if (outcome.status === "failed") {
@@ -303,13 +330,13 @@ async function resolveDeclaredSource(
         errors: [`Unknown balance method or provider "${source.providerKey}" for account ${source.coaId}`],
       };
     }
-    if (historical && provider.dependsOnCurrentState) {
+    if ((historical || captured) && provider.dependsOnCurrentState) {
       // Same stated-balance fallback as the method branch above.
       const stated = await readStatedBalanceCents(ctx.supabase, ctx.coaId, ctx.periodEnd);
       if (stated !== null) {
         return { kind: "steps", steps: [{ providerKey: STATED_BALANCE_KEY, cents: stated }] };
       }
-      return { kind: "excluded" };
+      return { kind: historical ? "excluded" : "kept" };
     }
 
     const value = await provider.compute(ctx);
@@ -383,14 +410,6 @@ export async function snapshotPeriod(
   // figures the balance sheet shows today.
   const historical = periodEnd < mostRecentlyEndedMonthEnd(todayIso);
 
-  const declared = await fetchDeclaredSources(supabase);
-  const { sources, results, failedAccounts, errors, excluded } = await expandSources(
-    supabase,
-    periodEnd,
-    declared,
-    historical,
-  );
-
   const { data: existingRows, error: existingError } = await supabase
     .from("gl_account_balances")
     .select("chart_of_accounts_id, is_frozen, balance_cents")
@@ -402,6 +421,19 @@ export async function snapshotPeriod(
       r.chart_of_accounts_id,
       { isFrozen: r.is_frozen, balanceCents: r.balance_cents ?? 0 },
     ]),
+  );
+
+  // Read before anything is computed, so a current-state method is not asked
+  // about a month end it has already answered for (see resolveDeclaredSource).
+  const captured = periodEnd < todayIso ? new Set(existing.keys()) : new Set<string>();
+
+  const declared = await fetchDeclaredSources(supabase);
+  const { sources, results, failedAccounts, errors, excluded } = await expandSources(
+    supabase,
+    periodEnd,
+    declared,
+    historical,
+    captured,
   );
 
   const writes = resolveSnapshotWrites(sources, results, existing);

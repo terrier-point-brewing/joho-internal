@@ -152,6 +152,19 @@ describe("buildOrderPayload", () => {
     });
   });
 
+  // Payroll pays Square's "20% for Large Parties" out through the tip pool,
+  // so it is owed to staff exactly as a tip is. A CUSTOM charge is not.
+  it("counts automatic gratuity as tips, and no other service charge", () => {
+    const withCharges = {
+      ...order,
+      service_charges: [
+        { type: "AUTO_GRATUITY", applied_money: { amount: 2975, currency: "USD" } },
+        { type: "CUSTOM", applied_money: { amount: 5000, currency: "USD" } },
+      ],
+    } as typeof order;
+    expect(buildOrderPayload(withCharges, null).tip_cents).toBe(200 + 2975);
+  });
+
   it("passes through the invoice id when invoice-backed", () => {
     expect(buildOrderPayload(order, "INV_9").invoice_id).toBe("INV_9");
   });
