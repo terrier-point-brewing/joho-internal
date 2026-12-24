@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { rampTxnToExpenseRecord, rampBillToExpenseRecords, refreshBillSettlement, syncRampExpenses } from "./rampExpenses";
+import { rampTxnToExpenseRecord, rampBillToExpenseRecords, refreshBillSettlement, syncRampExpenses, cardPaidOn } from "./rampExpenses";
 import type { RampTransaction, RampBill } from "@/lib/ramp";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -164,10 +164,36 @@ describe("Ramp payment links", () => {
   });
 });
 
+describe("cardPaidOn", () => {
+  const card = { payment_method: "CARD", payment_sent_on: null, payment_transaction_ids: ["t1", "t2"] };
+
+  // RahrBSG, July 2026: charged on the 28th, posted on 1 August. Dated from
+  // paid_at the bill was in neither payables nor the card balance at 31 July.
+  it("dates a card-paid bill from the day its last charge posted", () => {
+    const posted = new Map([["t1", "2026-07-30"], ["t2", "2026-08-01"]]);
+    expect(cardPaidOn(bill(card), posted)).toEqual({ payment_sent_on: "2026-08-01" });
+  });
+
+  it("leaves the bill alone while a charge has no posting day", () => {
+    expect(cardPaidOn(bill(card), new Map([["t1", "2026-07-30"]]))).toEqual({});
+  });
+
+  it("leaves every other payment method alone", () => {
+    expect(cardPaidOn(bill({ ...card, payment_method: "CHECK" }), new Map([["t1", "2026-07-30"], ["t2", "2026-08-01"]]))).toEqual({});
+  });
+});
+
 describe("refreshBillSettlement", () => {
   function fakeClient() {
     const updates: { patch: Record<string, unknown>; eq: [string, unknown][]; like: [string, string][] }[] = [];
+    // The read of card posting days: its own chain, answering "none stored".
+    const read: Record<string, unknown> = {
+      eq: () => read,
+      in: () => read,
+      then: (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null }),
+    };
     const chain: Record<string, unknown> = {
+      select: () => read,
       update: (patch: Record<string, unknown>) => {
         updates.push({ patch, eq: [], like: [] });
         return chain;
