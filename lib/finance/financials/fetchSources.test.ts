@@ -6,6 +6,7 @@ import { describe, it, expect } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   fetchExpenses,
+  fetchPos,
   fetchInvoiceLines,
   fetchBank,
   fetchRefunds,
@@ -639,5 +640,52 @@ describe("isInvoiceBackedPosLine", () => {
   it("drops an invoice-linked order from any month, including closed ones", () => {
     expect(isInvoiceBackedPosLine({ transaction_date: "2026-08-26T14:05:22+00:00", invoice_id: "inv-000049" })).toBe(true);
     expect(isInvoiceBackedPosLine({ transaction_date: "2025-01-01T00:00:00+00:00", invoice_id: "x" })).toBe(true);
+  });
+});
+
+describe("fetchPos", () => {
+  const row = (id: string, invoiceId: string | null = null) => ({
+    id,
+    net_sales_cents: 500,
+    quantity: 1,
+    variation_name: null,
+    chart_of_accounts_id: null,
+    gl_manually_set: false,
+    square_variation_id: null,
+    square_orders: { transaction_date: "2026-01-15T12:00:00+00:00", invoice_id: invoiceId },
+  });
+  const range = { start: null, end: "2026-02-01T00:00:00Z" } as unknown as Parameters<typeof fetchPos>[1];
+
+  function client(error: { code: string; message: string } | null) {
+    const rows = [row("a"), row("b", "inv-1"), row("c")];
+    const paged = { reads: 0 };
+    const chain: Record<string, unknown> = {
+      select: () => chain,
+      lt: () => chain,
+      gte: () => chain,
+      order: () => chain,
+      range: async (from: number, to: number) => { paged.reads++; return { data: rows.slice(from, to + 1), error: null }; },
+    };
+    const supabase = {
+      rpc: async () => (error ? { data: null, error } : { data: rows, error: null }),
+      from: () => chain,
+    } as unknown as SupabaseClient;
+    return { supabase, paged };
+  }
+
+  it("gives the same lines from one query as from pages, and pages only while the function is missing", async () => {
+    const one = client(null);
+    const many = client({ code: "PGRST202", message: "Could not find the function" });
+    const lines = await fetchPos(one.supabase, range);
+    expect(lines.map((l) => l.id)).toEqual(["a", "c"]);
+    expect(await fetchPos(many.supabase, range)).toEqual(lines);
+    expect(one.paged.reads).toBe(0);
+    expect(many.paged.reads).toBeGreaterThan(0);
+  });
+
+  it("reports a real database error instead of paging around it", async () => {
+    const { supabase, paged } = client({ code: "57014", message: "statement timeout" });
+    await expect(fetchPos(supabase, range)).rejects.toThrow("statement timeout");
+    expect(paged.reads).toBe(0);
   });
 });

@@ -8,6 +8,7 @@ import {
   PackagingVariation, RecipePackagingVariation,
   RecipeSquareLinkRow, BatchConversion, MappingGridResponse, MappingCellVariation,
 } from "../types";
+import { refreshHomeAlertsSoon } from "@/app/home/homeAlertsRefresh";
 import { queryKeys } from "@/lib/query-keys";
 import type { SquareSetup } from "@/lib/production/squareSetup";
 import type { LinkFindings } from "@/lib/square/linkHealth";
@@ -219,7 +220,7 @@ export function invalidateSquareMappings(qc: QueryClient): Promise<void> {
     qc.invalidateQueries({ queryKey: queryKeys.production.squareSetup() }),
     qc.invalidateQueries({ queryKey: queryKeys.production.squareLinkHealth() }),
     // Home lists the beers still waiting; a link made here takes one off it.
-    qc.invalidateQueries({ queryKey: queryKeys.home.alerts() }),
+    refreshHomeAlertsSoon(qc),
   ]).then(() => undefined);
 }
 

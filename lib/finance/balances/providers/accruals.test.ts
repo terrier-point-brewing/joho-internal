@@ -358,6 +358,8 @@ describe("tipAccrual", () => {
 // ── taxAccrual ───────────────────────────────────────────────────────────
 
 function fakeTaxClient(opts: {
+  posSummed?: { square_tax_id: string; amount_cents: number | null }[];
+  rpcError?: { code: string; message: string };
   taxAccounts: { square_tax_id: string; chart_of_accounts_id: string | null }[] | "missing-table";
   posRows: { square_tax_id: string; amount_cents: number | null }[];
   invRows: { square_tax_id: string; amount_cents: number | null }[];
@@ -401,6 +403,12 @@ function fakeTaxClient(opts: {
       }
       throw new Error(`unexpected table: ${table}`);
     },
+    // By default the summing function is not in the database yet, so the paged
+    // read answers.
+    rpc: async () =>
+      opts.posSummed
+        ? { data: opts.posSummed, error: null }
+        : { data: null, error: opts.rpcError ?? { code: "PGRST202", message: "Could not find the function" } },
   } as unknown as SupabaseClient;
 }
 
@@ -418,6 +426,28 @@ describe("taxAccrual", () => {
     const result = await taxAccrual.compute(ctx({ supabase, coaId: "coa-1" }));
 
     expect(result).toBe(-1000);
+  });
+
+  it("uses the database's own totals when the function is there", async () => {
+    const supabase = fakeTaxClient({
+      taxAccounts: [{ square_tax_id: "TAX_GEN", chart_of_accounts_id: "coa-1" }],
+      posSummed: [{ square_tax_id: "TAX_GEN", amount_cents: 800 }],
+      posRows: [],
+      invRows: [{ square_tax_id: "TAX_GEN", amount_cents: 200 }],
+    });
+
+    expect(await taxAccrual.compute(ctx({ supabase, coaId: "coa-1" }))).toBe(-1000);
+  });
+
+  it("does not mistake a failed function for a missing one", async () => {
+    const supabase = fakeTaxClient({
+      taxAccounts: [{ square_tax_id: "TAX_GEN", chart_of_accounts_id: "coa-1" }],
+      rpcError: { code: "57014", message: "canceling statement due to statement timeout" },
+      posRows: [{ square_tax_id: "TAX_GEN", amount_cents: 500 }],
+      invRows: [],
+    });
+
+    await expect(taxAccrual.compute(ctx({ supabase, coaId: "coa-1" }))).rejects.toThrow(/statement timeout/);
   });
 
   it("returns null when square_tax_accounts is empty", async () => {

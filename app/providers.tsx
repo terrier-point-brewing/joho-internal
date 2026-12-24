@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { refreshHomeAlertsSoon } from "@/app/home/homeAlertsRefresh";
 import { queryKeys } from "@/lib/query-keys";
 import type { AuthMe } from "@/lib/auth/me";
 
@@ -17,11 +18,11 @@ export default function Providers({
   const [queryClient] = useState(() => {
     const client: QueryClient = new QueryClient({
       // Any saved change may have just finished somebody's to-do, so every
-      // successful mutation marks the alert center stale. It refetches only if
-      // something is showing it (Home, or the checklist dock), so this costs
-      // nothing on a screen where neither is mounted.
+      // successful mutation marks the alert center stale, once the saving
+      // pauses. It refetches only if something is showing it (Home, or the
+      // checklist dock).
       mutationCache: new MutationCache({
-        onSuccess: () => { client.invalidateQueries({ queryKey: queryKeys.home.all() }); },
+        onSuccess: () => { refreshHomeAlertsSoon(client); },
       }),
       defaultOptions: {
         queries: {

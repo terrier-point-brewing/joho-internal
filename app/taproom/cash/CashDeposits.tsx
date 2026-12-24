@@ -10,6 +10,7 @@ import ListTable, { type ListCol } from "@/app/components/ui/ListTable";
 import { CAP } from "@/lib/auth/capabilities";
 import { formatCurrencyCents } from "@/lib/format";
 import { usePermissions } from "@/lib/hooks/useUserRole";
+import { refreshHomeAlertsSoon } from "@/app/home/homeAlertsRefresh";
 import { queryKeys } from "@/lib/query-keys";
 import type { CashAttention, CashDepositView } from "@/lib/taproom/cashDeposits";
 
@@ -55,7 +56,7 @@ export default function CashDeposits() {
   const refresh = () => {
     setRange(null);
     qc.invalidateQueries({ queryKey: queryKeys.taproom.cashDepositsAll() });
-    qc.invalidateQueries({ queryKey: queryKeys.home.all() });
+    refreshHomeAlertsSoon(qc);
   };
 
   if (isLoading) return <p className="text-sm text-muted">Loading…</p>;

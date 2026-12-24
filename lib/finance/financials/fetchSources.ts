@@ -17,7 +17,8 @@ import { fetchInventoryValueSeries, firstTrackedMonth, type InventoryValueSeries
 import { fetchCostOfBeerSoldByMonth, type CostOfBeerSoldByMonth } from "@/lib/finance/costOfBeerSold";
 import { fetchSquareFeeSeries, type SquareFeeSeries } from "@/lib/finance/squareFees";
 import { fetchExciseExpenseByMonth } from "@/lib/finance/exciseExpense";
-import { fetchAllRows, PAGE_SIZE } from "@/lib/supabase/paginate";
+import { fetchAllRows, PAGE_CONCURRENCY, PAGE_SIZE } from "@/lib/supabase/paginate";
+import { isMissingFunction } from "@/lib/supabase/missingFunction";
 import { chunk } from "@/lib/utils/chunk";
 import { buildInvoiceSalesReport } from "@/lib/finance/invoiceSalesReport";
 import { applyExpenseStatementFilters } from "./expenseFilters";
@@ -198,30 +199,29 @@ export function isInvoiceBackedPosLine(order: { transaction_date: string; invoic
   return order.invoice_id !== null;
 }
 
+interface PosStatementRow {
+  id: string;
+  net_sales_cents: number | null;
+  quantity: number | null;
+  variation_name: string | null;
+  chart_of_accounts_id: string | null;
+  gl_manually_set: boolean | null;
+  square_variation_id: string | null;
+  square_orders: { transaction_date: string; invoice_id: string | null };
+}
+
 /**
- * `opts.pageConcurrency` changes only the REQUEST PATTERN, never the rows: it
- * is handed straight to fetchAllRows, which reassembles the same disjoint
- * `.range()` windows in the same order. Defaulted so the P&L and cash-flow
- * statements page exactly as they always have; the balance sheet's
- * retainedEarnings provider (lib/finance/balances/providers/retainedEarnings.ts)
- * opts in because its range runs from inception, where the sequential round
- * trips dominate everything else it does.
+ * Every sales line in the range, in one query (migration 20270108090000).
+ * Paging re-joins and discards everything before each page, and the pages of a
+ * from-inception read were enough to stall the whole database. Pages
+ * only while the function is not there yet.
  */
-export async function fetchPos(
-  supabase: SupabaseClient,
-  range: DateRange,
-  opts: { pageConcurrency?: number } = {},
-): Promise<PosLineRecord[]> {
-  const fetched = await fetchAllRows<{
-    id: string;
-    net_sales_cents: number | null;
-    quantity: number | null;
-    variation_name: string | null;
-    chart_of_accounts_id: string | null;
-    gl_manually_set: boolean | null;
-    square_variation_id: string | null;
-    square_orders: { transaction_date: string; invoice_id: string | null };
-  }>(() => {
+async function fetchPosRows(supabase: SupabaseClient, range: DateRange): Promise<PosStatementRow[]> {
+  const { data, error } = await supabase.rpc("pos_lines_for_statement", { p_end: range.end, p_start: range.start });
+  if (!error) return (data ?? []) as PosStatementRow[];
+  if (!isMissingFunction(error)) throw new Error(error.message);
+
+  return fetchAllRows<PosStatementRow>(() => {
     let q = supabase
       .from("pos_line_items")
       .select(`
@@ -232,10 +232,13 @@ export async function fetchPos(
       .order("id", { ascending: true });
     if (range.start) q = q.gte("square_orders.transaction_date", range.start);
     return q;
-  }, PAGE_SIZE, opts.pageConcurrency ?? 1);
+  }, PAGE_SIZE, PAGE_CONCURRENCY);
+}
 
-  // Filtered here rather than in the query so the page windows fetchAllRows
-  // reassembles are untouched, and so the rule is one tested predicate.
+export async function fetchPos(supabase: SupabaseClient, range: DateRange): Promise<PosLineRecord[]> {
+  const fetched = await fetchPosRows(supabase, range);
+
+  // Filtered here rather than in the query so the rule is one tested predicate.
   const rows = fetched.filter((r) => !isInvoiceBackedPosLine(r.square_orders));
 
   // Account-mapping prefill + category id, joined via square_catalog_variations

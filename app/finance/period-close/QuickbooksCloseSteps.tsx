@@ -13,6 +13,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJson } from "@/app/production/hooks/queries";
+import { refreshHomeAlertsSoon } from "@/app/home/homeAlertsRefresh";
 import { queryKeys } from "@/lib/query-keys";
 import Banner from "@/app/components/ui/Banner";
 import ConfirmDialog from "@/app/components/ui/ConfirmDialog";
@@ -139,10 +140,8 @@ export default function QuickbooksCloseSteps({
         throw new Error(typeof body.error === "string" ? body.error : "That did not go through. Try again.");
       }
       if (action === "prepare" || action === "trial-balance" || action === "empty-start") setDownloaded(false);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: queryKeys.finance.quickbooksClose(periodEnd, closedHere) }),
-        qc.invalidateQueries({ queryKey: queryKeys.home.all() }),
-      ]);
+      refreshHomeAlertsSoon(qc);
+      await qc.invalidateQueries({ queryKey: queryKeys.finance.quickbooksClose(periodEnd, closedHere) });
     } catch (err) {
       setError(err instanceof Error ? err.message : "That did not go through. Try again.");
     } finally {

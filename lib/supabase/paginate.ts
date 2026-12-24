@@ -23,11 +23,13 @@ export const PAGE_SIZE = 1000;
  * data volume — the cost. Measured against pos_line_items (5,210 rows, 6 pages):
  * 840ms sequential, 317ms with the pages in flight together.
  *
- * Eight is chosen to cover the current worst case in a single batch while
- * staying well inside PostgREST's connection pool. Overshoot is cheap: the
- * pages past the end return empty and are discarded.
+ * Kept low on purpose. It was eight, measured on an idle database; but each
+ * page of a joined select re-reads everything before it, so eight at once of a
+ * from-inception read stalled every other request for as long as it ran. A read
+ * that needs to be faster than this should be one database function instead --
+ * see the sales_history_in_one_read migration.
  */
-export const PAGE_CONCURRENCY = 8;
+export const PAGE_CONCURRENCY = 2;
 
 type PageBuilder = () => {
   range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
