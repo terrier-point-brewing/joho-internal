@@ -16,6 +16,7 @@
  *   - `syncPosTransactionsForRange` — fetch a date window (route + cron)
  *   - `syncPosOrdersByIds`          — fetch specific orders (webhook, per event)
  */
+import { autoGratuityCents } from "@/lib/square/autoGratuity";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CatalogItem, Order } from "@/types/square";
 import { fetchCompletedOrders, fetchCanceledOrders, fetchOrdersByIds } from "@/lib/square/orders";
@@ -144,7 +145,12 @@ export function buildOrderPayload(order: Order, invoiceId: string | null) {
     customer_name: null as string | null,
     total_cents: order.total_money?.amount ?? 0,
     tax_cents: order.total_tax_money?.amount ?? 0,
-    tip_cents: order.total_tip_money?.amount ?? 0,
+    // Tips owed to staff: what guests added, plus Square's automatic gratuity
+    // ("20% for Large Parties"). Payroll already pays the gratuity out through
+    // the tip pool (lib/square/payroll.ts), but Square reports it as a service
+    // charge, not a tip, so it was collected and never posted -- $196.83 by
+    // September 2026, sitting in the balancing difference.
+    tip_cents: (order.total_tip_money?.amount ?? 0) + autoGratuityCents(order),
     discount_cents: order.total_discount_money?.amount ?? 0,
     status: order.state ?? "COMPLETED",
     raw_data: order as object,

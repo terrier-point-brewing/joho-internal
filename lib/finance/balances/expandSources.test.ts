@@ -254,6 +254,30 @@ describe("expandSources", () => {
       expect(out.results.get("coa-1100:openInvoiceAr")).toBe(982_188);
     });
 
+    // November 2026, closed again on 23 December: the inventory accounts were
+    // re-valued at that day's shelf, and the month closed $143.70 out of balance.
+    it("keeps the figure a current-state account already holds for a month that has ended", async () => {
+      registerProvider({ ...fake("openInvoiceAr", 982_188), dependsOnCurrentState: true });
+      registerProvider(fake("transactionPostings", 5_000));
+
+      const out = await expandSources(supabase, PERIOD, arSources(), false, new Set(["coa-1100"]));
+
+      // Not written, so the stored row stands -- and nothing is reported missing.
+      expect(out.sources).toEqual([]);
+      expect(out.failedAccounts.has("coa-1100")).toBe(true);
+      expect(out.excluded).toEqual([]);
+      expect(out.errors).toEqual([]);
+    });
+
+    it("still recomputes an as-at-date account that already holds a figure", async () => {
+      registerProvider(fake("taxAccrual", -297_509));
+      registerProvider(fake("transactionPostings", 395_483));
+
+      const out = await expandSources(supabase, PERIOD, declared("salesTaxPayable"), false, new Set([COA]));
+
+      expect(out.results.get(`${COA}:taxAccrual`)).toBe(-297_509);
+    });
+
     it("backfills every account whose calculation is genuinely as-at-date", async () => {
       registerProvider(fake("taxAccrual", -297_509));
       registerProvider(fake("transactionPostings", 395_483));

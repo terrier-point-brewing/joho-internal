@@ -6,6 +6,7 @@ import { fetchCatalogItems } from "./catalog";
 import type { CatalogItem, Order } from "@/types/square";
 import { dayStartUtc, dayEndUtc, addDaysStr } from "@/lib/utils/datetime";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { autoGratuityCents } from "./autoGratuity";
 import { eventOrderIds, eventPourVariationIds, type EventWindowRef } from "@/lib/taproom/eventPours";
 
 interface SquarePayment {
@@ -38,13 +39,9 @@ interface RefundInput {
 export type OrderInput = Pick<Order, "id" | "state" | "created_at" | "service_charges" | "tenders">
   & Partial<Pick<Order, "closed_at" | "line_items" | "source">>;
 
-/** Automatic gratuity on one order, in cents. Only AUTO_GRATUITY charges —
- *  a CUSTOM service charge (a rental fee, say) is house revenue, not tips. */
-export function autoGratuityCents(order: Pick<Order, "service_charges">): number {
-  return (order.service_charges ?? [])
-    .filter(sc => sc.type === "AUTO_GRATUITY")
-    .reduce((sum, sc) => sum + (sc.applied_money?.amount ?? 0), 0);
-}
+// Lives in its own module so the finance sync can share it without pulling in
+// this file's Square fetches.
+export { autoGratuityCents };
 
 // Tabs opened on the last day of the range are often paid after local
 // midnight (the close-out). Those payments carry the range's tips, so the
