@@ -4,6 +4,9 @@
  * snapshotted yet), then every OLDER month nobody has closed (steps 1-3 only;
  * see refreshOlderOpenMonth). In order:
  *
+ *   0. captureInventoryValues -- write down what the inventory shelves were
+ *      worth at the end of yesterday, once, so any later close of that day
+ *      reads the same figure (see lib/finance/balances/inventoryCapture.ts).
  *   1. ensureTasksForPeriod  -- create a close task for every active account
  *      whose method needs a hand-entered figure and is still missing one for
  *      the period.
@@ -57,6 +60,7 @@ import { todayLocalDate } from "@/lib/utils/datetime";
 import { mostRecentlyEndedMonthEnd } from "@/lib/finance/balances/periods";
 import { listOpenPeriodEnds } from "@/lib/finance/balances/openPeriods";
 import { recordRecalculation } from "@/lib/finance/balances/recalculationLog";
+import { captureInventoryValues, dayBefore, type InventoryCaptureOutcome } from "@/lib/finance/balances/inventoryCapture";
 
 /**
  * How many OLDER open months one run also refreshes. Each is a full
@@ -111,6 +115,25 @@ async function refreshOlderOpenMonth(supabase: SupabaseClient, periodEnd: string
 export async function runBalanceClose(supabase: SupabaseClient) {
   const todayIso = todayLocalDate();
   const periodEnd = mostRecentlyEndedMonthEnd(todayIso);
+
+  // Before the snapshot, so that on the 1st the month that just ended reads
+  // the capture this writes. Isolated: a failed capture is reported, and the
+  // month then reads as missing inventory rather than taking the run with it.
+  const yesterday = dayBefore(todayIso);
+  let inventoryCapture: InventoryCaptureOutcome;
+  try {
+    inventoryCapture = await captureInventoryValues(supabase, yesterday);
+  } catch (err) {
+    inventoryCapture = {
+      asOfDate: yesterday,
+      captured: 0,
+      alreadyCaptured: 0,
+      errors: [err instanceof Error ? err.message : String(err)],
+    };
+  }
+  if (inventoryCapture.errors.length > 0) {
+    console.error("[balance-close] inventory capture had errors", inventoryCapture);
+  }
 
   const tasksCreated = await ensureTasksForPeriod(supabase, periodEnd);
   const snapshot = await snapshotPeriod(supabase, periodEnd);
@@ -167,6 +190,7 @@ export async function runBalanceClose(supabase: SupabaseClient) {
     // vacuous truth and froze the month on day one.
     pastDue: todayIso > dueDateForPeriod(periodEnd, dueDay),
     snapshot,
+    inventoryCapture,
     olderOpenMonths,
   };
 }

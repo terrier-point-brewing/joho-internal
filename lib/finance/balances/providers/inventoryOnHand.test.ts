@@ -37,7 +37,8 @@ function fakeClient(rows: Record<string, unknown>[]) {
 }
 
 function ctx(supabase: SupabaseClient, config: Record<string, unknown>): BalanceContext {
-  return { supabase, coaId: "coa-1210", periodEnd: "2026-07-31", config };
+  // A month end that has not arrived, so the shelf is valued live.
+  return { supabase, coaId: "coa-1210", periodEnd: "2999-12-31", config };
 }
 
 describe("inventoryOnHand", () => {
@@ -100,8 +101,53 @@ describe("inventoryOnHand", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it("is excluded from closed months, because stock_quantity is only ever today's count", () => {
-    expect(inventoryOnHand.dependsOnCurrentState).toBe(true);
+  it("answers a past month end from that day's capture, not from today's shelf", async () => {
+    const asked: [string, unknown][] = [];
+    const chain: Record<string, unknown> = {
+      select: () => chain,
+      eq: (col: string, val: unknown) => {
+        asked.push([col, val]);
+        return chain;
+      },
+      maybeSingle: () => Promise.resolve({ data: { balance_cents: 17_004_77 }, error: null }),
+    };
+    const tables: string[] = [];
+    const supabase = {
+      from: (table: string) => {
+        tables.push(table);
+        return chain;
+      },
+    } as unknown as SupabaseClient;
+
+    const result = await inventoryOnHand.compute({
+      supabase,
+      coaId: "coa-1210",
+      periodEnd: "2026-11-30",
+      config: { [INVENTORY_POOL_KEY]: "rawMaterials" },
+    });
+
+    expect(result).toBe(17_004_77);
+    expect(tables).toEqual(["gl_account_daily_balances"]);
+    expect(asked).toContainEqual(["as_of_date", "2026-11-30"]);
+    expect(asked).toContainEqual(["chart_of_accounts_id", "coa-1210"]);
+  });
+
+  it("returns null for a past month end with no capture, rather than pricing today's shelf", async () => {
+    const chain: Record<string, unknown> = {
+      select: () => chain,
+      eq: () => chain,
+      maybeSingle: () => Promise.resolve({ data: null, error: null }),
+    };
+    const supabase = { from: () => chain } as unknown as SupabaseClient;
+
+    const result = await inventoryOnHand.compute({
+      supabase,
+      coaId: "coa-1210",
+      periodEnd: "2026-07-31",
+      config: { [INVENTORY_POOL_KEY]: "rawMaterials" },
+    });
+
+    expect(result).toBeNull();
   });
 });
 

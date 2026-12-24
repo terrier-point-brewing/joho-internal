@@ -14,15 +14,19 @@
 // showing a confident $0 is exactly the wrong thing to put in front of someone
 // who has a warehouse full of malt.
 //
-// ── Why this is dependsOnCurrentState ────────────────────────────────────────
-// `ingredients.stock_quantity` and `packaging_items.stock_quantity` are the
-// quantity on hand RIGHT NOW. Neither table keeps a dated history, and the
-// adjustment ledgers that would let one be reconstructed only begin in July 2026
-// and carry a cost on a minority of rows -- so a cumulative-ledger balance would
-// be confidently short rather than unavailable. Asking this provider about March
-// therefore gets today's shelf priced at today's cost, which is not March's
-// inventory. Marked like `openInvoiceAr` so the snapshot excludes it from any
-// month older than the one being closed rather than writing a wrong figure.
+// ── A past month end is read from that day's capture, never recomputed ───────
+// `ingredients.stock_quantity`, `packaging_items.stock_quantity`, the cold room
+// and the tanks are all the position RIGHT NOW. Asked about a day that is over,
+// this provider would price today's shelf and call it that day's -- so a month
+// closed three weeks late carried three weeks of brewing and selling in its
+// inventory, and re-closing it moved the figure again.
+//
+// So for any day before today it answers only from the capture the nightly job
+// wrote for that day (lib/finance/balances/inventoryCapture.ts), exact date
+// only. The answer is then the same whichever day the close is run. A day with
+// no capture returns null -- unsourced, the stored row left alone -- rather
+// than a recomputation, because a missing figure is visible and a wrong one is
+// not.
 //
 // ── Partner-owned materials are not this business's asset ────────────────────
 // Packaging items carrying a `partner_id` belong to a contract-brewing customer
@@ -35,6 +39,8 @@
 import { registerProvider, sharedRead } from "../registry";
 import { inventoryPoolOf, valueInventoryPoolCents, type InventoryPool } from "@/lib/finance/inventoryValuation";
 import type { BalanceContext, BalanceProvider } from "../registry";
+import { readDailyBalance } from "../connections";
+import { todayLocalDate } from "@/lib/utils/datetime";
 
 /** Config key naming which shelf an account holds. Declared by the method's `select` setup field, and read here by the same name. */
 export const INVENTORY_POOL_KEY = "inventoryPool";
@@ -53,10 +59,14 @@ export const inventoryOnHand: BalanceProvider = {
   key: "inventoryOnHand",
   label: "Inventory on hand at cost",
   kind: "derived",
-  dependsOnCurrentState: true,
   async compute(ctx: BalanceContext): Promise<number | null> {
     const pool = poolOf(ctx.config);
     if (!pool) return null;
+
+    // A day that is over: that day's capture, or nothing.
+    if (ctx.periodEnd < todayLocalDate()) {
+      return readDailyBalance(ctx.supabase, ctx.coaId, ctx.periodEnd);
+    }
 
     // Shared across the run: the shelf is the same shelf for every account
     // asking about it, and 1210 and 1220 are computed in the same pass.
