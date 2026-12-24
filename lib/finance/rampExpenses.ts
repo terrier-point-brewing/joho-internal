@@ -314,11 +314,60 @@ export function toExpenseRow(rec: ExpenseRecord): Omit<ExpenseRecord, "external_
  * Best-effort by contract: callers catch. A settlement refresh failing must
  * never take down the sync that carried the actual money movements.
  */
+/**
+ * The day each card charge that paid a bill POSTED to the card, by charge id.
+ *
+ * A bill paid by card reads PAID the moment the card is charged, and Ramp gives
+ * it no `payment.effective_date`. The charge itself posts to the card balance
+ * some days later. Dated from `paid_at`, a bill charged on the 28th and posted
+ * on the 2nd is in neither payables nor the card balance at the month end, and
+ * the month is out of balance by the whole bill (RahrBSG: $970.61 at 31 July
+ * 2026, $1,416.59 at 31 August). The posting day is the day the debt moves from
+ * the supplier to the card, so that is the day the bill leaves payables.
+ *
+ * One read for every bill, and none at all when no bill needs it.
+ */
+async function fetchCardPostingDays(supabase: AdminClient, bills: RampBill[]): Promise<Map<string, string>> {
+  const ids = [...new Set(bills.filter(needsCardPostingDay).flatMap((b) => b.payment_transaction_ids))];
+  const posted = new Map<string, string>();
+  for (const batch of chunk(ids, 200)) {
+    const { data, error } = await supabase
+      .from("expenses")
+      .select("source_transaction_id, accounting_date")
+      .eq("source", SOURCE)
+      .eq("ramp_object", "card")
+      .in("source_transaction_id", batch);
+    if (error) throw new Error(`Load card charges that paid bills failed: ${error.message}`);
+    for (const row of (data ?? []) as { source_transaction_id: string; accounting_date: string | null }[]) {
+      if (row.accounting_date) posted.set(row.source_transaction_id, row.accounting_date);
+    }
+  }
+  return posted;
+}
+
+function needsCardPostingDay(bill: RampBill): boolean {
+  return bill.payment_method === "CARD" && !bill.payment_sent_on && bill.payment_transaction_ids.length > 0;
+}
+
+/**
+ * `payment_sent_on` for a bill paid by card: the day the LAST of its charges
+ * posted. Empty -- leaving the bill dated from `paid_at`, as before -- unless
+ * every charge is stored with a posting day, so a charge still pending never
+ * clears a bill on a guessed date.
+ */
+export function cardPaidOn(bill: RampBill, cardPostedOn: Map<string, string>): { payment_sent_on?: string } {
+  if (!needsCardPostingDay(bill)) return {};
+  const days = bill.payment_transaction_ids.map((id) => cardPostedOn.get(id));
+  if (days.some((d) => !d)) return {};
+  return { payment_sent_on: (days as string[]).sort().at(-1) };
+}
+
 export async function refreshBillSettlement(
   supabase: AdminClient,
   bills: RampBill[],
 ): Promise<{ refreshed: number }> {
   let refreshed = 0;
+  const cardPostedOn = await fetchCardPostingDays(supabase, bills);
   for (const bill of bills) {
     // Line-item grain: source_transaction_id is `${bill.id}:${lineIndex}`, so
     // one bill owns every row under its id prefix. Anchored with the colon so
@@ -329,7 +378,12 @@ export async function refreshBillSettlement(
         // The payment link rides along for the same reason settled_at does: it
         // only exists once the bill is paid, which is usually a later sync
         // than the one that stored the bill.
-        { state: normalizeState(bill.status), settled_at: bill.paid_at || null, ...billPaymentLink(bill) },
+        {
+          state: normalizeState(bill.status),
+          settled_at: bill.paid_at || null,
+          ...billPaymentLink(bill),
+          ...cardPaidOn(bill, cardPostedOn),
+        },
         { count: "exact" },
       )
       .eq("source", SOURCE)
