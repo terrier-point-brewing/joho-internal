@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchJson } from "@/app/production/hooks/queries";
 import { useUserRole } from "@/lib/hooks/useUserRole";
 import { queryKeys } from "@/lib/query-keys";
+import { readHomeAlerts } from "./homeAlertsRefresh";
 import type { AlertGroup } from "@/lib/alerts/types";
 import type { ChecklistKey } from "@/lib/alerts/checklists";
 
@@ -33,8 +34,12 @@ const LIVE_INTERVAL_MS = 60_000;
  *
  *   • coming back to the tab — the work was just done in Ramp, Gusto or Square;
  *   • moving to another screen in the app — the work was just done here;
- *   • any saved change made through a mutation (see app/providers.tsx);
+ *   • any saved change made through a mutation, once the saving pauses (see
+ *     homeAlertsRefresh.ts);
  *   • once a minute while the tab is in front, for everything else.
+ *
+ * Each read runs every alert source, so none of these re-reads a list that is
+ * under 15 seconds old, except after a save and on arriving at Home.
  *
  * `always` is for Home, which polls for anyone. Elsewhere only someone who
  * owns a checklist is polled for: the read runs every alert source, and it
@@ -48,18 +53,19 @@ export function useHomeAlerts({ always = false }: { always?: boolean } = {}) {
 
   const query = useQuery({
     queryKey: queryKeys.home.alerts(),
-    queryFn: () => fetchJson<HomeAlertsResponse>("/api/home/alerts"),
+    queryFn: () => readHomeAlerts(window.location.pathname, (url) => fetchJson<HomeAlertsResponse>(url)),
     enabled,
     staleTime: 15_000,
     refetchOnWindowFocus: true,
-    refetchOnMount: "always",
+    // Home always re-reads on arrival; the dock only when its copy is old.
+    refetchOnMount: always ? "always" : true,
     refetchInterval: (q) => (always || (q.state.data?.checklists.length ?? 0) > 0 ? LIVE_INTERVAL_MS : false),
   });
 
-  // A change of screen is the moment an in-app fix shows up: mark the list
-  // stale so it re-reads, without discarding what is on screen meanwhile.
+  // A change of screen is the moment an in-app fix shows up: re-read a list
+  // that has gone stale, joining a read already on its way.
   useEffect(() => {
-    if (enabled) qc.invalidateQueries({ queryKey: queryKeys.home.alerts() });
+    if (enabled) void qc.refetchQueries({ queryKey: queryKeys.home.alerts(), type: "active", stale: true }, { cancelRefetch: false });
   }, [pathname, enabled, qc]);
 
   return query;

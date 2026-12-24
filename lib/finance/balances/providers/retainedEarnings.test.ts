@@ -33,6 +33,8 @@ function fakeClient(tables: Record<string, unknown[]>): SupabaseClient {
   };
   return {
     from: (table: string) => makeChain(tables[table] ?? []),
+    // pos_lines_for_statement: the same rows the paged read would return.
+    rpc: async () => ({ data: tables.pos_line_items ?? [], error: null }),
   } as unknown as SupabaseClient;
 }
 

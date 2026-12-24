@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { fetchOpenPhantomAlerts, fetchLotOptions } from "@/lib/production/phantomExportAlerts";
+import { fetchOpenPhantomAlerts, fetchLotOptionsForAlerts } from "@/lib/production/phantomExportAlerts";
 import { apiError } from "@/lib/utils/api";
 
 export const dynamic = "force-dynamic";
@@ -24,12 +24,13 @@ export async function GET() {
   const supabase = await createSupabaseServerClient();
   try {
     const alerts = await fetchOpenPhantomAlerts(supabase);
-    const withLots = await Promise.all(
-      alerts.map(async (alert) => {
-        const { eligible, alternatives, transforms } = await fetchLotOptions(supabase, alert);
-        return { ...alert, eligibleLots: eligible, alternativeLots: alternatives, transforms };
-      }),
-    );
+    const options = await fetchLotOptionsForAlerts(supabase, alerts);
+    const withLots = alerts.map((alert, i) => ({
+      ...alert,
+      eligibleLots: options[i].eligible,
+      alternativeLots: options[i].alternatives,
+      transforms: options[i].transforms,
+    }));
     return NextResponse.json({ alerts: withLots });
   } catch (err) {
     return apiError(err);

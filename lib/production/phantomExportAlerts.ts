@@ -111,12 +111,14 @@ interface PhantomTxRow {
 }
 
 interface RecipeVariationRow {
+  recipe_id: string;
   variation_id: string;
   packaging_variations: { id: string; container_id: string; format: string | null } | null;
 }
 
 interface ColdStorageLotRow {
   id: string;
+  recipe_id: string;
   batch_id: string;
   variation_id: string;
   quantity_on_hand: number;
@@ -146,14 +148,23 @@ export async function fetchOpenPhantomAlerts(supabase: SupabaseClient): Promise<
   // PostgREST embed — export_transactions reaches packaging_items through a
   // column this table also uses for other purposes, and a disambiguated embed
   // is exactly the shape that has thrown PGRST200 here before.
-  const containerTypeById = await fetchContainerTypes(
-    supabase,
-    [...new Set(rows.map((r) => r.packaging_item_id).filter(Boolean))],
-  );
+  //
+  // Every lookup below is one query for the whole list. They used to run per
+  // alert, one after another, so the list got slower with every open alert —
+  // and this list is re-read after every resolve and dismiss.
+  const recipeIds = [...new Set(rows.map((r) => r.recipe_id).filter(Boolean))];
+  const swapRecipeIds = [
+    ...new Set(rows.filter((r) => r.phantom_origin === "draft_swap").map((r) => r.recipe_id).filter(Boolean)),
+  ];
+  const [containerTypeById, recipeVariations, taps] = await Promise.all([
+    fetchContainerTypes(supabase, [...new Set(rows.map((r) => r.packaging_item_id).filter(Boolean))]),
+    fetchRecipeVariations(supabase, recipeIds),
+    fetchTapAssignments(supabase, swapRecipeIds),
+  ]);
 
   const alerts: PhantomAlert[] = [];
   for (const row of rows) {
-    const variationId = await resolveSwapVariationId(supabase, {
+    const variationId = matchSwapVariationId(recipeVariations, {
       recipeId: row.recipe_id,
       containerId: row.packaging_item_id,
       format: row.packaging_format,
@@ -164,7 +175,7 @@ export async function fetchOpenPhantomAlerts(supabase: SupabaseClient): Promise<
     // number and read as if the tap had been drained.
     const tapNumber =
       row.phantom_origin === "draft_swap"
-        ? await resolveTapNumber(supabase, row.recipe_id, variationId)
+        ? matchTapNumber(taps, row.recipe_id, variationId)
         : null;
     alerts.push({
       exportTransactionId: row.id,
@@ -212,33 +223,53 @@ export async function resolveSwapVariationId(
   supabase: SupabaseClient,
   { recipeId, containerId, format }: { recipeId: string; containerId: string; format: string | null },
 ): Promise<string> {
+  const rows = await fetchRecipeVariations(supabase, [recipeId]);
+  return matchSwapVariationId(rows, { recipeId, containerId, format });
+}
+
+async function fetchRecipeVariations(supabase: SupabaseClient, recipeIds: string[]): Promise<RecipeVariationRow[]> {
+  if (recipeIds.length === 0) return [];
   const { data, error } = await supabase
     .from("recipe_packaging_variations")
-    .select("variation_id, packaging_variations(id, container_id, format)")
-    .eq("recipe_id", recipeId);
+    .select("recipe_id, variation_id, packaging_variations(id, container_id, format)")
+    .in("recipe_id", recipeIds);
   if (error) throw new Error(error.message);
-  const rows = (data ?? []) as unknown as RecipeVariationRow[];
+  return (data ?? []) as unknown as RecipeVariationRow[];
+}
+
+function matchSwapVariationId(
+  rows: RecipeVariationRow[],
+  { recipeId, containerId, format }: { recipeId: string; containerId: string; format: string | null },
+): string {
   const match = rows.find(
-    (rv) => rv.packaging_variations?.container_id === containerId && rv.packaging_variations?.format === format,
+    (rv) =>
+      rv.recipe_id === recipeId &&
+      rv.packaging_variations?.container_id === containerId &&
+      rv.packaging_variations?.format === format,
   );
   return match?.variation_id ?? "";
 }
 
-/** Resolve the tap this swap variation drains, or null if not assigned to a tap. */
-async function resolveTapNumber(
-  supabase: SupabaseClient,
-  recipeId: string,
-  variationId: string,
-): Promise<number | null> {
-  if (!variationId) return null;
+interface TapAssignmentRow {
+  recipe_id: string;
+  swap_variation_id: string | null;
+  tap_number: number | null;
+}
+
+async function fetchTapAssignments(supabase: SupabaseClient, recipeIds: string[]): Promise<TapAssignmentRow[]> {
+  if (recipeIds.length === 0) return [];
   const { data, error } = await supabase
     .from("tap_assignments")
-    .select("tap_number")
-    .eq("recipe_id", recipeId)
-    .eq("swap_variation_id", variationId);
+    .select("recipe_id, swap_variation_id, tap_number")
+    .in("recipe_id", recipeIds);
   if (error) throw new Error(error.message);
-  const rows = (data ?? []) as unknown as { tap_number: number | null }[];
-  return rows.length > 0 ? rows[0].tap_number ?? null : null;
+  return (data ?? []) as unknown as TapAssignmentRow[];
+}
+
+/** The tap this swap variation drains, or null if not assigned to a tap. */
+function matchTapNumber(rows: TapAssignmentRow[], recipeId: string, variationId: string): number | null {
+  if (!variationId) return null;
+  return rows.find((t) => t.recipe_id === recipeId && t.swap_variation_id === variationId)?.tap_number ?? null;
 }
 
 /**
@@ -263,21 +294,42 @@ async function resolveTapNumber(
  * Reconciliation still demands an exact match — the fix for a near-miss is to
  * put the right stock in cold storage first, not to relax the rule.
  */
-export async function fetchLotOptions(
-  supabase: SupabaseClient,
-  alert: PhantomAlert,
-): Promise<{ eligible: EligibleLot[]; alternatives: AlternativeLot[]; transforms: PhantomTransformPlan[] }> {
-  const { data, error } = await supabase
-    .from("cold_storage_inventory")
-    .select(
-      "id, batch_id, variation_id, quantity_on_hand, brew_batches(batch_number), packaging_variations(name, total_volume_fl_oz, container:packaging_items!packaging_variations_container_id_fkey(type))",
-    )
-    .eq("recipe_id", alert.recipeId);
-  if (error) throw new Error(error.message);
+export async function fetchLotOptions(supabase: SupabaseClient, alert: PhantomAlert): Promise<LotOptions> {
+  const [options] = await fetchLotOptionsForAlerts(supabase, [alert]);
+  return options;
+}
 
+export interface LotOptions {
+  eligible: EligibleLot[];
+  alternatives: AlternativeLot[];
+  transforms: PhantomTransformPlan[];
+}
+
+/** fetchLotOptions for a whole list, in input order, for two queries in total. */
+export async function fetchLotOptionsForAlerts(supabase: SupabaseClient, alerts: PhantomAlert[]): Promise<LotOptions[]> {
+  if (alerts.length === 0) return [];
+  const [{ data, error }, targets] = await Promise.all([
+    supabase
+      .from("cold_storage_inventory")
+      .select(
+        "id, recipe_id, batch_id, variation_id, quantity_on_hand, brew_batches(batch_number), packaging_variations(name, total_volume_fl_oz, container:packaging_items!packaging_variations_container_id_fkey(type))",
+      )
+      .in("recipe_id", [...new Set(alerts.map((a) => a.recipeId))]),
+    fetchTargetVariations(supabase, [...new Set(alerts.map((a) => a.variationId).filter(Boolean))]),
+  ]);
+  if (error) throw new Error(error.message);
+  const lots = (data ?? []) as unknown as ColdStorageLotRow[];
+  return alerts.map((alert) =>
+    sortLotsForAlert(
+      alert,
+      lots.filter((l) => l.recipe_id === alert.recipeId),
+      targets.get(alert.variationId) ?? null,
+    ),
+  );
+}
+
+function sortLotsForAlert(alert: PhantomAlert, rows: ColdStorageLotRow[], target: TargetVariation | null): LotOptions {
   const perUnit = phantomPerUnitFlOz(alert.volumeBbl, alert.quantityKegs);
-  const rows = (data ?? []) as unknown as ColdStorageLotRow[];
-  const target = await fetchTargetVariation(supabase, alert.variationId);
 
   const eligible: EligibleLot[] = [];
   const alternatives: AlternativeLot[] = [];
@@ -337,22 +389,31 @@ export async function fetchLotOptions(
 }
 
 /**
- * The variation a transform has to produce: the one the row was booked against.
- * Its STORED volume drives the plan's maths, not the excise-derived per-unit
+ * The variations a transform has to produce: the ones the rows were booked
+ * against, by id. The STORED volume drives the plan's maths, not the excise-derived per-unit
  * figure — the transform is checked against `packaging_variations` by the
  * database, so the plan has to be computed from the same numbers.
  */
-async function fetchTargetVariation(
+async function fetchTargetVariations(
   supabase: SupabaseClient,
-  variationId: string,
-): Promise<{ id: string; name: string; volumeFlOz: number } | null> {
-  if (!variationId) return null;
+  variationIds: string[],
+): Promise<Map<string, TargetVariation>> {
+  const byId = new Map<string, TargetVariation>();
+  if (variationIds.length === 0) return byId;
   const { data, error } = await supabase
     .from("packaging_variations")
     .select("id, name, total_volume_fl_oz")
-    .eq("id", variationId);
+    .in("id", variationIds);
   if (error) throw new Error(error.message);
-  const row = ((data ?? []) as { id: string; name: string; total_volume_fl_oz: number | null }[])[0];
-  if (!row || row.total_volume_fl_oz == null) return null;
-  return { id: row.id, name: row.name ?? "", volumeFlOz: Number(row.total_volume_fl_oz) };
+  for (const row of (data ?? []) as { id: string; name: string; total_volume_fl_oz: number | null }[]) {
+    if (row.total_volume_fl_oz == null) continue;
+    byId.set(row.id, { id: row.id, name: row.name ?? "", volumeFlOz: Number(row.total_volume_fl_oz) });
+  }
+  return byId;
+}
+
+interface TargetVariation {
+  id: string;
+  name: string;
+  volumeFlOz: number;
 }

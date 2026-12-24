@@ -3,7 +3,7 @@
 import { ArrowLeftRight, ChevronDown, Download, Flag, FlaskConical, Plus, RefreshCw } from "lucide-react";
 import Popover from "@/app/components/ui/Popover";
 import { useState, useEffect, useMemo } from "react";
-import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
+import { useIsMutating, useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { useRecipesQuery, useContractPartnersQuery, fetchJson } from "../hooks/queries";
 import type { AvailableInventoryLine, BatchAllocation } from "../types";
 import { assessWriteOff, type ShipmentWarning } from "@/lib/production/allocationReserve";
@@ -155,6 +155,10 @@ interface PhantomAlert {
   transforms: PhantomTransformOption[];
 }
 
+interface PhantomAlertsResponse {
+  alerts: PhantomAlert[];
+}
+
 /** A proposed break-down that would produce the booked variation. */
 interface PhantomTransformOption {
   lotId: string;
@@ -188,12 +192,45 @@ interface RecipeAllocationGroup {
 
 function usePhantomAlertMutations() {
   const qc = useQueryClient();
-  const invalidate = () => {
-    qc.invalidateQueries({ queryKey: queryKeys.production.phantomAlerts() });
-    qc.invalidateQueries({ queryKey: queryKeys.production.exportBayInventory() });
+  const alertsKey = queryKeys.production.phantomAlerts();
+  const mutationKey = ["phantom-alert-action"];
+
+  // The row leaves the list on the click and comes back if the save fails.
+  // Waiting for the re-read instead made every action look as slow as the save
+  // and the whole list put together.
+  const handlers = {
+    mutationKey,
+    onMutate: async (vars: { exportTransactionId: string }) => {
+      // A read already in flight would land with the row still in it.
+      await qc.cancelQueries({ queryKey: alertsKey });
+      const removed = qc
+        .getQueryData<PhantomAlertsResponse>(alertsKey)
+        ?.alerts.find((a) => a.exportTransactionId === vars.exportTransactionId);
+      qc.setQueryData<PhantomAlertsResponse>(alertsKey, (old) =>
+        old && { ...old, alerts: old.alerts.filter((a) => a.exportTransactionId !== vars.exportTransactionId) });
+      return { removed };
+    },
+    // Only this row goes back, not the whole list as it was: another row may
+    // have been dealt with in the meantime.
+    onError: (_e: Error, _vars: unknown, ctx: { removed?: PhantomAlert } | undefined) => {
+      const removed = ctx?.removed;
+      if (!removed) return;
+      qc.setQueryData<PhantomAlertsResponse>(alertsKey, (old) => {
+        if (!old || old.alerts.some((a) => a.exportTransactionId === removed.exportTransactionId)) return old;
+        return { ...old, alerts: [...old.alerts, removed].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt)) };
+      });
+    },
+    // Re-read once the last action in a run settles. An earlier read would
+    // bring back the rows whose saves are still on their way.
+    onSettled: () => {
+      if (qc.isMutating({ mutationKey }) > 1) return;
+      qc.invalidateQueries({ queryKey: alertsKey });
+      qc.invalidateQueries({ queryKey: queryKeys.production.exportBayInventory() });
+    },
   };
 
   const reconcile = useMutation({
+    ...handlers,
     mutationFn: async (vars:
       | { exportTransactionId: string; variationId: string; batchId: string }
       | { exportTransactionId: string; transformLotId: string }) => {
@@ -204,10 +241,10 @@ function usePhantomAlertMutations() {
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Error");
     },
-    onSuccess: invalidate,
   });
 
   const dismiss = useMutation({
+    ...handlers,
     mutationFn: async (vars: { exportTransactionId: string }) => {
       const res = await fetch("/api/production/taproom-consumption/dismiss-phantom", {
         method: "POST",
@@ -216,10 +253,9 @@ function usePhantomAlertMutations() {
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Error");
     },
-    onSuccess: invalidate,
   });
 
-  return { reconcile, dismiss };
+  return { reconcile, dismiss, saving: useIsMutating({ mutationKey }) > 0 };
 }
 
 function PhantomAlertRow({
@@ -229,7 +265,6 @@ function PhantomAlertRow({
   onResolve,
   onDismiss,
   resolving,
-  dismissing,
   canOperate,
   canExportOperate,
 }: {
@@ -239,7 +274,6 @@ function PhantomAlertRow({
   onResolve: () => void;
   onDismiss: () => void;
   resolving: boolean;
-  dismissing: boolean;
   /** taproom.performance:operate OR production.export:operate — what reconcile-phantom and dismiss-phantom accept. */
   canOperate: boolean;
   /** production.export:operate — a transform-backed resolve also breaks stock, and the route re-checks this. */
@@ -329,10 +363,9 @@ function PhantomAlertRow({
             <button
               type="button"
               onClick={onDismiss}
-              disabled={dismissing}
               className="btn-secondary"
             >
-              {dismissing ? "…" : "Dismiss"}
+              Dismiss
             </button>
           </>
         )}
@@ -357,7 +390,7 @@ function PhantomAlertsPanel({
   const [open, setOpen] = useState(false);
   const [selectedLotByAlert, setSelectedLotByAlert] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const { reconcile, dismiss } = usePhantomAlertMutations();
+  const { reconcile, dismiss, saving } = usePhantomAlertMutations();
 
   // "All reconciled" is a positive claim about the ledger, so it may only be
   // rendered from a query that actually succeeded. Reporting a pending or
@@ -375,6 +408,11 @@ function PhantomAlertsPanel({
         <Flag aria-hidden className="inline size-[1.1em] align-[-0.15em]" /> Reconciliation status unavailable
       </span>
     );
+  }
+
+  // The list can be empty because the last row's save is still on its way.
+  if (alerts.length === 0 && saving) {
+    return <span className="text-xs text-faint "><Flag aria-hidden className="inline size-[1.1em] align-[-0.15em]" /> Saving…</span>;
   }
 
   if (alerts.length === 0) {
@@ -432,7 +470,6 @@ function PhantomAlertsPanel({
         onResolve={() => handleResolve(alert)}
         onDismiss={() => handleDismiss(alert)}
         resolving={reconcile.isPending}
-        dismissing={dismiss.isPending}
         canOperate={canOperate}
         canExportOperate={canExportOperate}
       />
@@ -519,7 +556,7 @@ export default function ExportBayTab() {
     error: phantomAlertsError,
   } = useQuery({
     queryKey: queryKeys.production.phantomAlerts(),
-    queryFn: () => fetchJson<{ alerts: PhantomAlert[] }>("/api/production/taproom-consumption/phantom-alerts"),
+    queryFn: () => fetchJson<PhantomAlertsResponse>("/api/production/taproom-consumption/phantom-alerts"),
   });
   const phantomAlerts = phantomAlertsData?.alerts ?? [];
 

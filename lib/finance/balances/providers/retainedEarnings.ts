@@ -45,8 +45,8 @@
 //      per-month pieces and summing the whole range are different numbers.
 //
 // The from-inception recompute is therefore load-bearing, not incidental, and
-// the cost is paid down by fetching POS pages concurrently (fetchPos's
-// pageConcurrency) rather than by not fetching them.
+// the cost is paid down by reading POS lines in one query (fetchPos) rather
+// than by not reading them.
 //
 // ── Why every month is passed to aggregateRows, not one canonical month ──────
 // This used to collapse every record's date onto periodEnd's month and ask for
@@ -82,7 +82,6 @@ import { cumulativeInventoryReliefThrough } from "@/lib/finance/inventoryRelief"
 import { currentBreweryMonth } from "@/lib/utils/datetime";
 import { cumulativeSquareFeesThrough } from "@/lib/finance/squareFees";
 import { cumulativeExciseExpenseThrough } from "@/lib/finance/exciseExpense";
-import { PAGE_CONCURRENCY } from "@/lib/supabase/paginate";
 import { registerProvider } from "../registry";
 import type { BalanceContext, BalanceProvider } from "../registry";
 
@@ -146,9 +145,7 @@ export const retainedEarnings: BalanceProvider = {
 
     const [coa, pos, invoiceLines, expenses, bank, refunds, manualEntries] = await Promise.all([
       fetchCoa(supabase),
-      // The one source that runs past a single 1000-row page from inception,
-      // and the only reason this provider was ever slow.
-      fetchPos(supabase, range, { pageConcurrency: PAGE_CONCURRENCY }),
+      fetchPos(supabase, range),
       fetchInvoiceLines(supabase, range, false),
       fetchExpenses(supabase, range, false),
       fetchBank(supabase, range, "pl"),

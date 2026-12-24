@@ -23,6 +23,7 @@
 // because a bill is an outflow, so it must NOT be negated a second time.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isMissingFunction } from "@/lib/supabase/missingFunction";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { applyExpenseStatementFilters } from "../../financials/expenseFilters";
 import { registerProvider, sharedRead } from "../registry";
@@ -267,6 +268,29 @@ async function fetchTaxAccountMap(supabase: SupabaseClient): Promise<Map<string,
 }
 
 /**
+ * Till-collected tax before `end`, already summed per Square tax by the
+ * database (migration 20270108090000). Falls back to paging through every tax
+ * line only while that function is not there yet.
+ */
+async function fetchPosTaxCollected(
+  supabase: SupabaseClient,
+  end: string,
+): Promise<{ square_tax_id: string; amount_cents: number | null }[]> {
+  const { data, error } = await supabase.rpc("pos_tax_collected_cents", { p_end: end });
+  if (!error) return (data ?? []) as { square_tax_id: string; amount_cents: number | null }[];
+  if (!isMissingFunction(error)) throw new Error(error.message);
+
+  return fetchAllRows<{ square_tax_id: string; amount_cents: number | null }>(() =>
+    supabase
+      .from("pos_line_item_taxes")
+      .select("square_tax_id, amount_cents, pos_line_items!inner ( square_orders!inner ( transaction_date, status ) )")
+      .eq("pos_line_items.square_orders.status", "COMPLETED")
+      .lt("pos_line_items.square_orders.transaction_date", end)
+      .order("id", { ascending: true }),
+  );
+}
+
+/**
  * Collected sales tax through periodEnd, grouped per liability account.
  * Unions pos_line_item_taxes and invoice_line_item_taxes. The
  * pos_line_item_taxes COMPLETED filter is defensive rather than
@@ -281,14 +305,7 @@ async function fetchTaxAccrualCentsByAccount(
 ): Promise<Map<string, number>> {
   const end = exclusiveEnd(periodEnd);
 
-  const posRows = await fetchAllRows<{ square_tax_id: string; amount_cents: number | null }>(() =>
-    supabase
-      .from("pos_line_item_taxes")
-      .select("square_tax_id, amount_cents, pos_line_items!inner ( square_orders!inner ( transaction_date, status ) )")
-      .eq("pos_line_items.square_orders.status", "COMPLETED")
-      .lt("pos_line_items.square_orders.transaction_date", end)
-      .order("id", { ascending: true }),
-  );
+  const posRows = await fetchPosTaxCollected(supabase, end);
 
   // Wrapped: migration 20260826 may be unapplied. Degrade to POS-only -- but
   // only for that specific cause. Any other failure (a transient PostgREST

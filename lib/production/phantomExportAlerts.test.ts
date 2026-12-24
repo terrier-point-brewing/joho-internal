@@ -12,6 +12,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   fetchOpenPhantomAlerts,
   fetchLotOptions,
+  fetchLotOptionsForAlerts,
   phantomPerUnitFlOz,
   type PhantomAlert,
 } from "./phantomExportAlerts";
@@ -56,11 +57,12 @@ const phantomTxRow = {
 };
 
 const recipePackagingVariationRow = {
+  recipe_id: "r1",
   variation_id: "pv-1",
   packaging_variations: { id: "pv-1", container_id: "container-1", format: "loose" },
 };
 
-const tapAssignmentRow = { tap_number: 3 };
+const tapAssignmentRow = { recipe_id: "r1", swap_variation_id: "pv-1", tap_number: 3 };
 
 function baseTables() {
   return {
@@ -160,6 +162,21 @@ describe("fetchOpenPhantomAlerts", () => {
     expect(alerts[0].tapNumber).toBeNull();
   });
 
+  it("keeps variations and taps of different beers apart, without a query per alert", async () => {
+    const { client, calls } = makeSupabase({
+      ...baseTables(),
+      export_transactions: { rows: [phantomTxRow, { ...phantomTxRow, id: "et-2", recipe_id: "r2" }] },
+      recipe_packaging_variations: {
+        rows: [recipePackagingVariationRow, { ...recipePackagingVariationRow, recipe_id: "r2", variation_id: "pv-2" }],
+      },
+      tap_assignments: { rows: [tapAssignmentRow, { recipe_id: "r2", swap_variation_id: "pv-2", tap_number: 7 }] },
+    });
+    const alerts = await fetchOpenPhantomAlerts(client);
+    expect(alerts.map((a) => [a.variationId, a.tapNumber])).toEqual([["pv-1", 3], ["pv-2", 7]]);
+    expect(calls.recipe_packaging_variations.filter((c) => c.method === "select")).toHaveLength(1);
+    expect(calls.tap_assignments.filter((c) => c.method === "select")).toHaveLength(1);
+  });
+
   it("returns an empty list when there are no open phantom rows", async () => {
     const { client } = makeSupabase({ ...baseTables(), export_transactions: { rows: [] } });
     expect(await fetchOpenPhantomAlerts(client)).toEqual([]);
@@ -199,6 +216,7 @@ describe("fetchLotOptions", () => {
   };
 
   const keg16 = (over: Record<string, unknown>) => ({
+    recipe_id: "r1",
     batch_id: "b1",
     variation_id: "pv-generic-16",
     quantity_on_hand: 2,
@@ -232,7 +250,7 @@ describe("fetchLotOptions", () => {
       { variationName: "1/6 Keg", batchCode: "B-050", onHand: 0.5, reason: "not_enough" },
     ]);
     const csiCalls = calls.cold_storage_inventory;
-    expect(csiCalls.some((c) => c.method === "eq" && c.args[0] === "recipe_id" && c.args[1] === "r1")).toBe(true);
+    expect(csiCalls.some((c) => c.method === "in" && c.args[0] === "recipe_id" && (c.args[1] as string[]).includes("r1"))).toBe(true);
   });
 
   it("returns no eligible lot, but names the near miss, when nothing qualifies", async () => {
@@ -271,6 +289,23 @@ describe("fetchLotOptions", () => {
     expect(eligible).toEqual([
       { variationId: "pv-4pack", variationName: "16oz Labeled Can 4-Pack", batchId: "b9", batchCode: "B-050", onHand: 12 },
     ]);
+  });
+
+  // Both the list and its lots are read in one pass for every alert, so each
+  // alert must still only ever see its own recipe's rows.
+  it("reads several alerts in one query and keeps each recipe's lots apart", async () => {
+    const { client, calls } = makeSupabase({
+      cold_storage_inventory: { rows: [keg16({}), keg16({ recipe_id: "r2", batch_id: "b-other", quantity_on_hand: 9 })] },
+    });
+    const [first, second, third] = await fetchLotOptionsForAlerts(client, [
+      alert,
+      { ...alert, recipeId: "r2" },
+      { ...alert, recipeId: "r3" },
+    ]);
+    expect(first.eligible.map((l) => l.batchId)).toEqual(["b1"]);
+    expect(second.eligible.map((l) => l.batchId)).toEqual(["b-other"]);
+    expect(third).toEqual({ eligible: [], alternatives: [], transforms: [] });
+    expect(calls.cold_storage_inventory.filter((c) => c.method === "select")).toHaveLength(1);
   });
 
   it("throws when the query errors", async () => {

@@ -28,6 +28,7 @@ import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { monthEnd } from "@/lib/finance/manualEntries";
 import { todayLocalDate } from "@/lib/utils/datetime";
 import { getProvider, createSharedComputeCache } from "./registry";
+import { mapWithLimit } from "@/lib/utils/mapWithLimit";
 import type { BalanceContext } from "./registry";
 import { getMethod, runMethod } from "./methods/registry";
 import { STATED_BALANCE_KEY } from "./statedBalanceKey";
@@ -153,6 +154,9 @@ function stepsDependOnCurrentState(stepKeys: string[]): boolean {
   return stepKeys.some((key) => getProvider(key)?.dependsOnCurrentState === true);
 }
 
+/** How many accounts one calculation works out at the same time. */
+const ACCOUNTS_AT_ONCE = 4;
+
 /**
  * Resolves each declared source and flattens it to per-step values.
  *
@@ -185,7 +189,9 @@ function stepsDependOnCurrentState(stepKeys: string[]): boolean {
  * seconds to draw because of it: thirteen accounts, no two of which read each
  * other's output, queued behind one another for 6.2s of the ~6.9s the whole
  * statement cost. Each account's answer depends only on its own declared
- * source, so they are all started at once and folded together below.
+ * source, so they run side by side and are folded together below -- a few at a
+ * time, because all of them at once is over a hundred queries on a small
+ * database, and everybody else's saves waited behind them.
  */
 export async function expandSources(
   supabase: AdminClient,
@@ -200,13 +206,11 @@ export async function expandSources(
   // run that scan simultaneously rather than merely twice.
   const shared = createSharedComputeCache();
 
-  const outcomes = await Promise.all(
-    declared.map((source) =>
-      resolveDeclaredSource(
-        { supabase, periodEnd, coaId: source.coaId, config: source.config, shared },
-        source,
-        historical,
-      ),
+  const outcomes = await mapWithLimit(declared, ACCOUNTS_AT_ONCE, (source) =>
+    resolveDeclaredSource(
+      { supabase, periodEnd, coaId: source.coaId, config: source.config, shared },
+      source,
+      historical,
     ),
   );
 

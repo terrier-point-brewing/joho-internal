@@ -7,10 +7,12 @@
  * act on and nothing more. A viewer with no production, finance or org grants
  * gets an empty list and no queries are run on their behalf.
  */
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { collectAlerts, countItems } from "@/lib/alerts/collect";
+import { shareSources } from "@/lib/alerts/sharedSources";
+import { ALERT_SOURCES } from "@/lib/alerts/sources";
 import { isChecklistKey } from "@/lib/alerts/checklists";
 import { CAP, can } from "@/lib/auth";
 import { getBreweryTimezone } from "@/lib/settings/breweryTimezone.server";
@@ -18,17 +20,19 @@ import { todayLocalDate } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const session = await getSessionUser();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   // The portal is a partner's whole world; proxy.ts already turns them away
   // from this path, and this is the inner wall.
   if (session.partnerId) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  // ?fresh=1 follows a save; every other read may share a run a few seconds old.
+  const sources = shareSources(ALERT_SOURCES, { fresh: req.nextUrl.searchParams.get("fresh") === "1" });
   const admin = createSupabaseAdminClient();
   const today = todayLocalDate(await getBreweryTimezone());
   const [groups, { data: profile }] = await Promise.all([
-    collectAlerts(admin, { grants: session.grants, today }),
+    collectAlerts(admin, { grants: session.grants, today, sources }),
     admin.from("profiles").select("alert_emails_enabled, checklists").eq("id", session.user.id).maybeSingle(),
   ]);
 
