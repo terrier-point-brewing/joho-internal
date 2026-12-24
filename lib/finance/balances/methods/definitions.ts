@@ -415,7 +415,7 @@ const inventoryOnHand: BalanceMethod = {
   key: "inventoryOnHand",
   label: "Inventory on hand",
   kind: "calculation",
-  summary: "Counts what is on the shelf today and prices it at what it cost you.",
+  summary: "Counts what is on the shelf and prices it at what it cost you. A past month uses the count saved that night.",
   appliesTo: isOtherCurrentAsset,
   setup: [
     {
