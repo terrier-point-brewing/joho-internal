@@ -33,6 +33,7 @@ import FilterChips from "@/app/components/ui/FilterChips";
 import FilterBar from "@/app/components/ui/FilterBar";
 import SortableTh from "@/app/components/ui/SortableTh";
 import DepositCoverageLine from "./DepositCoverageLine";
+import DepositPrompt from "./DepositPrompt";
 import { useDepositInvoiceActions } from "./useDepositInvoiceActions";
 import ToggleChip from "@/app/components/ui/ToggleChip";
 import type { ControlsConfig, SortState } from "@/lib/table/types";
@@ -549,6 +550,8 @@ function AllocationManager({ batch }: { batch: BrewBatch }) {
     qc.invalidateQueries({ queryKey: queryKeys.production.commitments() }),
   ]);
   const invoice = useDepositInvoiceActions(refresh);
+  // The contract share just added, while its deposit prompt is open.
+  const [depositPromptId, setDepositPromptId] = useState<string | null>(null);
   // Every allocation write (POST/PATCH/DELETE /allocations, /adjust, /invoice) requires exportOperate.
   const { can } = usePermissions();
   const canExportOperate = can(CAP.exportOperate);
@@ -692,7 +695,7 @@ function AllocationManager({ batch }: { batch: BrewBatch }) {
       setNewPct(""); setNewCommitmentId(""); setNewChannel("taproom"); setShowAddForm(false);
       await refresh();
       // A contract deal just landed on a batch: ask for its deposit now.
-      if (created.channel === "contract_brewing") void invoice.openPreview(created);
+      if (created.channel === "contract_brewing") setDepositPromptId(created.id);
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Error");
     } finally {
@@ -892,6 +895,7 @@ function AllocationManager({ batch }: { batch: BrewBatch }) {
       )}
 
       {invoice.modal}
+      {depositPromptId && <DepositPrompt batchId={batch.id} allocationId={depositPromptId} onDone={() => setDepositPromptId(null)} />}
 
       {/* Read-only conversion rows (pending and completed) */}
       {batchConversions.length > 0 && (
