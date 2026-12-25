@@ -688,8 +688,11 @@ function AllocationManager({ batch }: { batch: BrewBatch }) {
         }),
       });
       if (!res.ok) throw new Error((await res.json()).error ?? "Error");
+      const created: BatchAllocation = await res.json();
       setNewPct(""); setNewCommitmentId(""); setNewChannel("taproom"); setShowAddForm(false);
       await refresh();
+      // A contract deal just landed on a batch: ask for its deposit now.
+      if (created.channel === "contract_brewing") void invoice.openPreview(created);
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Error");
     } finally {

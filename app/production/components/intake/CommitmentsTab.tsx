@@ -266,13 +266,14 @@ const FORM_EMPTY: FormState = {
 };
 
 function CommitmentModal({
-  recipes, partners, existing, onClose, onDone,
+  recipes, partners, existing, onClose, onDone, onContractBooked,
 }: {
   recipes: Recipe[];
   partners: ContractBrewingPartner[];
   existing?: ContractBrewingRequest;
   onClose: () => void;
-  onDone: () => void;
+  onDone: () => unknown;
+  onContractBooked?: (recipeId: string) => void;
 }) {
   const isEdit = !!existing;
   const [submitting, setSubmitting] = useState(false);
@@ -321,7 +322,13 @@ function CommitmentModal({
       const url = isEdit ? `/api/production/contract-requests?id=${existing!.id}` : "/api/production/contract-requests";
       const res = await fetch(url, { method: isEdit ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (!res.ok) throw new Error((await res.json()).error ?? "Error");
-      onDone(); onClose();
+      const refreshed = onDone();
+      onClose();
+      if (!isEdit && form.channel === "contract_brewing" && form.status === "open") {
+        // The schedule form pre-fills from the commitments list, so the new deal must be in it first.
+        await refreshed;
+        onContractBooked?.(form.recipe_id);
+      }
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Error");
     } finally { setSubmitting(false); }
@@ -435,11 +442,13 @@ function uncoveredBbl(q: ContractBrewingRequest): number {
   return Math.max(0, Number(q.volume_bbl) - Number(q.committed_allocated_bbl ?? 0));
 }
 
-export default function CommitmentsTab({ recipes, partners, onSchedule }: {
+export default function CommitmentsTab({ recipes, partners, onSchedule, onContractBooked }: {
   recipes: Recipe[];
   partners: ContractBrewingPartner[];
   /** Opens Intake's schedule form for a beer. */
   onSchedule?: (recipeId: string) => void;
+  /** A new contract deal was booked and needs a batch. */
+  onContractBooked?: (recipeId: string) => void;
 }) {
   const qc = useQueryClient();
   // isPending so a slow load reads "Loading…", never "No commitments recorded yet".
@@ -636,7 +645,7 @@ export default function CommitmentsTab({ recipes, partners, onSchedule }: {
         />
       )}
 
-      {showModal && <CommitmentModal recipes={recipes} partners={partners} onClose={() => setShowModal(false)} onDone={load} />}
+      {showModal && <CommitmentModal recipes={recipes} partners={partners} onClose={() => setShowModal(false)} onDone={load} onContractBooked={onContractBooked} />}
       {editing && <CommitmentModal recipes={recipes} partners={partners} existing={editing} onClose={() => setEditing(null)} onDone={load} />}
 
       {invoice.modal}

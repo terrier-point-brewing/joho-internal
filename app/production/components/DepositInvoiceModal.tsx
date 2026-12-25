@@ -34,6 +34,7 @@ export function DepositInvoiceModal({
   onMarkPaid,
   markingPaid,
   defaultMode = "generate",
+  dismissLabel = "Cancel",
   onClose,
 }: {
   allocation: DepositInvoiceAllocationLike;
@@ -44,6 +45,7 @@ export function DepositInvoiceModal({
   onMarkPaid?: (data: MarkPaidData) => void;
   markingPaid?: boolean;
   defaultMode?: "generate" | "mark_paid";
+  dismissLabel?: string;
   onClose: () => void;
 }) {
   const partner = allocation.contract_brewing_partners;
@@ -267,7 +269,7 @@ export function DepositInvoiceModal({
               ) : <span />}
               <div className="flex gap-2">
                 <button type="button" onClick={onClose} className="btn-secondary">
-                  Cancel
+                  {dismissLabel}
                 </button>
                 <button
                   type="button"
