@@ -6,9 +6,10 @@
  * `bank_ledger`. Reused by the on-demand route, the daily cron, and the
  * webhook re-sync.
  */
-import { getRampTransactions, getRampBills, getRampBankTransactions, getRampBankAccounts, getRampTransfers, getRampStatements, getRampReimbursements, normalizeCounterparty, billInWindow } from "@/lib/ramp";
+import { getRampTransactions, getRampBills, getRampTransfers, getRampStatements, getRampReimbursements, normalizeCounterparty, billInWindow } from "@/lib/ramp";
 import { rampTxnToExpenseRecord, rampBillToExpenseRecords, rampReimbursementToExpenseRecord, syncExpenseRecords, refreshBillSettlement } from "./rampExpenses";
 import { partitionBankLines, syncBankLedger, buildBillTotals, selectPrunableExpenseIds, setAsideReason, type PruneCandidate, type FlowType } from "./bankLedger";
+import { readRampBankFeed } from "./rampBankFeed";
 import { classifyTransfers, transferToLedgerRecord } from "./transferLedger";
 import { matchAllPendingPeriods } from "./payrollMatching";
 import { syncRampGlAccounts } from "./rampGlAccounts";
@@ -35,12 +36,22 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
   // bill-vs-bank matching below, so nothing about which rows exist or how bank
   // lines classify changes; the full set is used solely to refresh the
   // settlement state of bills already stored.
-  const [txns, allBills, bankLines, bankAccounts, transfers, statements, reimbursements] = await Promise.all([
-    getRampTransactions(from, to), getRampBills(), getRampBankTransactions(from, to), getRampBankAccounts(),
+  //
+  // The bank feed is the one read allowed to fail: Ramp serves it only while an
+  // accounting connection is active, and when that went away it took bills,
+  // cards and reimbursements down with it (2026-12-23). See rampBankFeed.ts.
+  const [txns, allBills, transfers, statements, reimbursements] = await Promise.all([
+    getRampTransactions(from, to), getRampBills(),
     getRampTransfers(from, to), getRampStatements(), getRampReimbursements(from, to),
   ]);
   const bills = allBills.filter((b) => billInWindow(b, from, to));
-  const ownAccounts = new Set(bankAccounts.map((a) => normalizeCounterparty(a.name)));
+  const feed = await readRampBankFeed(supabase, transfers.map((t) => t.id), from, to);
+  if (!feed.ok) console.error("[rampSync] bank feed not imported", { error: feed.error });
+  else if (feed.held.length > 0) {
+    console.warn("[rampSync] bank lines held back as copies of stored ones", { ids: feed.held.map((l) => l.id) });
+  }
+  const bankLines = feed.ok ? feed.lines : [];
+  const ownAccounts = new Set((feed.ok ? feed.accounts : []).map((a) => normalizeCounterparty(a.name)));
 
   const cutoff = new Date();
   cutoff.setUTCDate(cutoff.getUTCDate() - BILL_MATCH_LOOKBACK_DAYS);
@@ -130,7 +141,13 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     autoCoded = { coded: 0, failed: 0, error: err instanceof Error ? err.message : String(err) };
   }
 
-  return { ...expenses, bank, pruned, payrollMatched, billsSettled, glAccounts, autoCoded };
+  return {
+    ...expenses,
+    /** Why no bank lines came in, or null. Read back from cron_runs by the ramp-import alert. */
+    bankFeedError: feed.ok ? null : feed.error,
+    bankLinesHeld: feed.ok ? feed.held.length : 0,
+    bank, pruned, payrollMatched, billsSettled, glAccounts, autoCoded,
+  };
 }
 
 /**

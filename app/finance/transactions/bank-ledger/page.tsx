@@ -36,6 +36,7 @@ import {
 } from "@/lib/finance/flowTypes";
 import { flowAllowsSplit } from "@/lib/finance/bankLedgerSplits";
 import { matchesGlFilter } from "@/lib/finance/glLineMatch";
+import RampBankFeed from "./RampBankFeed";
 import { BankSplitPanel, BankSplitSummary, type BankSplitRow } from "./BankSplitPanel";
 
 interface BankRow {
@@ -315,6 +316,7 @@ export default function BankLedgerPage() {
               one button runs both rather than sending someone to the Expenses
               tab for one of them. */}
           <RunJobButton job={["ramp-expenses-sync", "bank-transactions-sync"]} label="Refresh" onFinished={() => loadAll(from, to)} />
+          <RampBankFeed />
           <Popover label="How flows work">
             <p>
               The flow decides what a line does. Only <span className="text-accent">operating expense</span> and{" "}

@@ -27,6 +27,7 @@ import {
   unclosedPeriodEnds,
   type CloseEvent,
 } from "./closeReadiness";
+import { rampImportItems, type RampImportRun } from "./rampImport";
 import { agedSeverity, dollars, periodLabel, plural, shortDate } from "./helpers";
 
 // ── Month-end close ──────────────────────────────────────────────────────────
@@ -339,6 +340,29 @@ export const rampOpenBills: AlertSource = {
   },
 };
 
+// ── The Ramp import itself ───────────────────────────────────────────────────
+// Everything above and most of the close reads what the last import stored. When
+// it stops, those lists do not go empty, they go quietly out of date. So the
+// import's own state is an alert, shown in the checklist steps that depend on it.
+
+export const rampImport: AlertSource = {
+  key: "ramp-import",
+  label: "Ramp import",
+  section: "finance",
+  href: "/finance/transactions/bank-ledger",
+  requires: CAP.financeTransactionsRead,
+  async load(admin) {
+    const { data, error } = await admin
+      .from("cron_runs")
+      .select("status, started_at, detail")
+      .eq("job", "ramp-expenses-sync")
+      .order("started_at", { ascending: false })
+      .limit(60);
+    if (error) throw new Error(error.message);
+    return rampImportItems((data ?? []) as RampImportRun[]);
+  },
+};
+
 // ── Ramp spending and QuickBooks ─────────────────────────────────────────────
 // There was a source here listing Ramp transactions QuickBooks did not have.
 // It is gone on purpose: QuickBooks gets each month as one uploaded journal
@@ -406,4 +430,4 @@ export const quickbooksClose: AlertSource = {
   },
 };
 
-export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampOpenBills, balanceClose, quickbooksClose, taxFilings, connections];
+export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampImport, rampOpenBills, balanceClose, quickbooksClose, taxFilings, connections];
