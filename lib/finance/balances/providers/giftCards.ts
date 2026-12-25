@@ -36,6 +36,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
+import { isMissingFunction } from "@/lib/supabase/missingFunction";
 import { registerProvider, sharedRead } from "../registry";
 import type { BalanceContext, BalanceProvider } from "../registry";
 import type { CoaAccountRef } from "../../financials/types";
@@ -63,6 +64,12 @@ const isGiftCardAccount = (coa: CoaAccountRef) => coa.accountNumber === "2410";
  * by Square's own 100% discount (see the header).
  */
 async function fetchGiftCardsIssuedCents(supabase: SupabaseClient, periodEnd: string): Promise<number> {
+  // Summed by the database (migration 20270110090000): the paged select below
+  // is ordered by id and so walks every sales line to find a handful.
+  const { data, error } = await supabase.rpc("gift_cards_issued_cents", { p_end: exclusiveEnd(periodEnd) });
+  if (!error) return Number(data ?? 0);
+  if (!isMissingFunction(error)) throw new Error(error.message);
+
   const rows = await fetchAllRows<{ gross_sales_cents: number | null }>(() =>
     supabase
       .from("pos_line_items")
@@ -89,6 +96,15 @@ async function fetchGiftCardsIssuedCents(supabase: SupabaseClient, periodEnd: st
  * cleverer query.
  */
 async function fetchGiftCardsRedeemedCents(supabase: SupabaseClient, periodEnd: string): Promise<number> {
+  // The database adds the tenders up itself where it can (migration
+  // 20270110090000), instead of sending every matching order's full payload.
+  const { data, error } = await supabase.rpc("square_tender_cents", {
+    p_end: exclusiveEnd(periodEnd),
+    p_type: GIFT_CARD_TENDER_TYPE,
+  });
+  if (!error) return Number(data ?? 0);
+  if (!isMissingFunction(error)) throw new Error(error.message);
+
   const rows = await fetchAllRows<{ raw_data: { tenders?: { type?: string; amount_money?: { amount?: number } }[] } | null }>(() =>
     supabase
       .from("square_orders")

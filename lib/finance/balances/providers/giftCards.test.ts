@@ -27,7 +27,10 @@ function recordingClient(rows: unknown[]) {
     order: () => chain,
     range: async (from: number, to: number) => ({ data: rows.slice(from, to + 1), error: null }),
   };
-  return { client: { from: () => chain } as unknown as SupabaseClient, calls };
+  // The database functions that sum these are absent here, so every test
+  // above the "summed by the database" block exercises the paged fallback.
+  const rpc = async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+  return { client: { from: () => chain, rpc } as unknown as SupabaseClient, calls };
 }
 
 describe("giftCardsIssued", () => {
@@ -159,5 +162,43 @@ describe("the two together", () => {
 
     expect(a).toBe(-10000);
     expect(a + b).toBe(-5000);
+  });
+});
+
+describe("gift cards — summed by the database", () => {
+  function rpcClient(answers: Record<string, unknown>) {
+    const asked: { fn: string; args: Record<string, unknown> }[] = [];
+    const client = {
+      from: () => {
+        throw new Error("the paged fallback must not run when the function answers");
+      },
+      rpc: async (fn: string, args: Record<string, unknown>) => {
+        asked.push({ fn, args });
+        return { data: answers[fn] ?? null, error: null };
+      },
+    } as unknown as SupabaseClient;
+    return { client, asked };
+  }
+
+  it("takes cards sold from one database sum, bounded by the day after the month end", async () => {
+    const { client, asked } = rpcClient({ gift_cards_issued_cents: 21000 });
+    expect(await giftCardsIssued.compute(ctx(client, "2026-11-30"))).toBe(-21000);
+    expect(asked).toEqual([{ fn: "gift_cards_issued_cents", args: { p_end: "2026-12-01T00:00:00.000Z" } }]);
+  });
+
+  it("takes cards spent from the gift card tender sum", async () => {
+    const { client, asked } = rpcClient({ square_tender_cents: 11678 });
+    expect(await giftCardsRedeemed.compute(ctx(client, "2026-11-30"))).toBe(11678);
+    expect(asked[0].args).toEqual({ p_end: "2026-12-01T00:00:00.000Z", p_type: "SQUARE_GIFT_CARD" });
+  });
+
+  it("raises a real database error instead of quietly paging", async () => {
+    const client = {
+      from: () => {
+        throw new Error("must not fall back");
+      },
+      rpc: async () => ({ data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } }),
+    } as unknown as SupabaseClient;
+    await expect(giftCardsIssued.compute(ctx(client))).rejects.toThrow(/statement timeout/);
   });
 });

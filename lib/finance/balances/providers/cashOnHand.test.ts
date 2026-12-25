@@ -24,7 +24,10 @@ function recordingClient(rows: unknown[]) {
     order: () => chain,
     range: async (from: number, to: number) => ({ data: rows.slice(from, to + 1), error: null }),
   };
-  return { client: { from: () => chain } as unknown as SupabaseClient, calls };
+  // The database functions that sum these are absent here, so every test
+  // above the "summed by the database" block exercises the paged fallback.
+  const rpc = async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function" } });
+  return { client: { from: () => chain, rpc } as unknown as SupabaseClient, calls };
 }
 
 const order = (...tenders: [string, number][]) => ({
@@ -83,5 +86,25 @@ describe("the cashOnHand method", () => {
   it("pairs takings with bankings and has no postings step", () => {
     const steps = getMethod("cashOnHand")?.steps.map((s) => s.providerKey);
     expect(steps).toEqual(["cashTaken", "cashBanked", "manualCorrections"]);
+  });
+});
+
+describe("cashTaken — summed by the database", () => {
+  it("takes the till total from the cash tender sum and never pages orders", async () => {
+    const asked: Record<string, unknown>[] = [];
+    const client = {
+      from: () => {
+        throw new Error("the paged fallback must not run when the function answers");
+      },
+      rpc: async (_fn: string, args: Record<string, unknown>) => {
+        asked.push(args);
+        return { data: 554725, error: null };
+      },
+    } as unknown as SupabaseClient;
+
+    const result = await cashTaken.compute({ supabase: client, periodEnd: "2026-11-30", coaId: "coa-1010", config: {} } as BalanceContext);
+
+    expect(result).toBe(554725);
+    expect(asked).toEqual([{ p_end: "2026-12-01T00:00:00.000Z", p_type: "CASH" }]);
   });
 });
