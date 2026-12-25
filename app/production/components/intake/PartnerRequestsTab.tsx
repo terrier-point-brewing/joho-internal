@@ -11,6 +11,7 @@ import Card from "@/app/components/ui/Card";
 import ButtonGroup from "@/app/components/ButtonGroup";
 import { Modal, Field } from "@/app/components/ui/Modal";
 import type { Tone } from "@/app/components/ui/tone";
+import DepositPrompt from "../DepositPrompt";
 import type { Recipe } from "@/app/production/types";
 
 /**
@@ -52,11 +53,17 @@ const day = (iso: string | null) => (iso ? new Date(iso.length <= 10 ? `${iso}T1
 
 type View = "open" | "all";
 
-export default function PartnerRequestsTab({ recipes }: { recipes: Recipe[] }) {
+export default function PartnerRequestsTab({ recipes, onContractBooked }: {
+  recipes: Recipe[];
+  /** A contract batch request was approved: its deal is booked and needs a batch. */
+  onContractBooked?: (recipeId: string) => void;
+}) {
   const { can } = usePermissions();
   const canDecide = can(CAP.partnerRequestsDecide);
   const [view, setView] = useState<View>("open");
   const [deciding, setDeciding] = useState<InboxRequest | null>(null);
+  // An approved contract claim is on a batch already, so its deposit is due now.
+  const [deposit, setDeposit] = useState<{ batchId: string; allocationId: string } | null>(null);
   const { data = [], isLoading, error } = useQuery({ queryKey: QUERY_KEY, queryFn: () => fetchJson<InboxRequest[]>("/api/production/partner-requests") });
 
   const rows = view === "open" ? data.filter((r) => r.status === "submitted" || r.status === "adjusted") : data;
@@ -132,12 +139,18 @@ export default function PartnerRequestsTab({ recipes }: { recipes: Recipe[] }) {
           </Card>
         ))}
       </div>
-      {deciding && <DecideModal request={deciding} recipes={recipes} canDecide={canDecide} onClose={() => setDeciding(null)} />}
+      {deciding && <DecideModal request={deciding} recipes={recipes} canDecide={canDecide} onClose={() => setDeciding(null)}
+        onContractBooked={onContractBooked} onContractClaimed={setDeposit} />}
+      {deposit && <DepositPrompt {...deposit} onDone={() => setDeposit(null)} />}
     </div>
   );
 }
 
-function DecideModal({ request: r, recipes, canDecide, onClose }: { request: InboxRequest; recipes: Recipe[]; canDecide: boolean; onClose: () => void }) {
+function DecideModal({ request: r, recipes, canDecide, onClose, onContractBooked, onContractClaimed }: {
+  request: InboxRequest; recipes: Recipe[]; canDecide: boolean; onClose: () => void;
+  onContractBooked?: (recipeId: string) => void;
+  onContractClaimed: (deposit: { batchId: string; allocationId: string }) => void;
+}) {
   const qc = useQueryClient();
   const isClaim = r.kind === "claim";
   const channels = ["contract_brewing", "distribution", "wholesale"];
@@ -176,8 +189,17 @@ function DecideModal({ request: r, recipes, canDecide, onClose }: { request: Inb
     if (!res.ok) { setError((await res.json().catch(() => ({}))).error ?? "Could not save the decision."); return; }
     // An approval writes a commitment and, for a claim, moves allocations.
     qc.invalidateQueries({ queryKey: QUERY_KEY });
-    qc.invalidateQueries({ queryKey: ["production"] });
+    const refreshed = qc.invalidateQueries({ queryKey: ["production"] });
     onClose();
+    if (action === "approve" && channel === "contract_brewing") {
+      const { allocation_id } = (await res.json().catch(() => ({}))) as { allocation_id?: string | null };
+      if (allocation_id && r.batch_id) onContractClaimed({ batchId: r.batch_id, allocationId: allocation_id });
+      else if (!isClaim) {
+        // The schedule form pre-fills from the commitments list, so the new deal must be in it first.
+        await refreshed;
+        onContractBooked?.(recipeId);
+      }
+    }
   }
 
   return (

@@ -14,7 +14,14 @@ type DepositInvoiceTarget = DepositInvoiceAllocationLike & { id: string };
  * same calls with the same confirmations. The route itself refuses a paid or
  * back-charged deposit, so neither screen can double-bill a partner.
  */
-export function useDepositInvoiceActions(onChanged: () => unknown) {
+export function useDepositInvoiceActions(onChanged: () => unknown, options: {
+  /** Label for the modal's way out. Default "Cancel". */
+  dismissLabel?: string;
+  /** The modal was closed without raising or recording anything. */
+  onDismiss?: () => void;
+  /** The deposit could not be priced. Default: an alert. */
+  onPreviewError?: (message: string) => void;
+} = {}) {
   const [invoiceModalAlloc, setInvoiceModalAlloc] = useState<DepositInvoiceTarget | null>(null);
   const [invoicePreview, setInvoicePreview] = useState<{ calculation: DepositCalculation } | null>(null);
   const [invoicePreviewLoading, setInvoicePreviewLoading] = useState(false);
@@ -28,7 +35,9 @@ export function useDepositInvoiceActions(onChanged: () => unknown) {
       const data = await fetchJson<{ calculation: DepositCalculation }>(`/api/production/allocations/${a.id}/invoice`);
       setInvoicePreview(data);
     } catch (e: unknown) {
-      alert(e instanceof Error ? e.message : "Failed to load invoice preview");
+      const message = e instanceof Error ? e.message : "Failed to load invoice preview";
+      if (options.onPreviewError) options.onPreviewError(message);
+      else alert(message);
       setInvoiceModalAlloc(null);
     } finally {
       setInvoicePreviewLoading(false);
@@ -127,7 +136,8 @@ export function useDepositInvoiceActions(onChanged: () => unknown) {
       onGenerate={() => handleGenerateInvoice(invoiceModalAlloc.id)}
       onMarkPaid={(data) => handleMarkPaid(invoiceModalAlloc.id, data)}
       markingPaid={invoiceActionLoading === invoiceModalAlloc.id}
-      onClose={() => setInvoiceModalAlloc(null)}
+      dismissLabel={options.dismissLabel}
+      onClose={() => { setInvoiceModalAlloc(null); options.onDismiss?.(); }}
     />
   );
 

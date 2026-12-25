@@ -567,6 +567,9 @@ function AllocationPlanSection({
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export interface CommittedBatch {
+  id: string;
+  /** A contract partner has a share, so there is a deposit to invoice. */
+  has_contract_share: boolean;
   style: string;
   batch_number: string | null;
   brew_date: string;
@@ -792,7 +795,11 @@ export default function ScheduleBatchForm({
         qc.invalidateQueries({ queryKey: queryKeys.production.commitments() }),
         qc.invalidateQueries({ queryKey: queryKeys.production.demandCalendar() }),
       ]);
-      onCommitted({ style: row.style, batch_number: batch.batch_number ?? null, brew_date: row.brew_date });
+      onCommitted({
+        id: batch.id,
+        has_contract_share: row.allocations.some((a) => a.channel === "contract_brewing" && parseFloat(a.percentage) > 0),
+        style: row.style, batch_number: batch.batch_number ?? null, brew_date: row.brew_date,
+      });
     } catch (e) {
       alert(e instanceof Error ? e.message : "Commit failed");
     } finally {
