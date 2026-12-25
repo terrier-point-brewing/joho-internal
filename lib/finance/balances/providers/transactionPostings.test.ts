@@ -39,6 +39,8 @@ function fakeClient(opts: {
   manualRows?: { id: string; start_date: string | null; end_date: string | null; amount_cents: number | null }[];
   /** Rows of bank_ledger_gl_rules — the operator's standing decisions. Empty is the production state. */
   glRules?: { scope: string; source: string; counterparty_key: string | null; included: boolean }[];
+  /** What pos_net_sales_by_account returns. Unset means the function is not in the database, so sumPos pages. */
+  posByAccount?: { chart_of_accounts_id: string; abs_cents: number; lines: number }[];
 }): SupabaseClient {
   const rec = (m: string, a: unknown[]) => opts.calls?.push(`${m}(${a.map(String).join(",")})`);
   const paginated = (rows: unknown[], table = "") => {
@@ -58,6 +60,12 @@ function fakeClient(opts: {
   };
 
   return {
+    rpc: async (fn: string, args: unknown) => {
+      rec(`rpc.${fn}`, [JSON.stringify(args)]);
+      return opts.posByAccount
+        ? { data: opts.posByAccount, error: null }
+        : { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
+    },
     from: (table: string) => {
       if (table === "chart_of_accounts") {
         const chain: Record<string, unknown> = {
@@ -452,5 +460,45 @@ describe("transactionPostings — bank-ledger splits", () => {
     });
 
     expect(await transactionPostings.compute(ctx(supabase, "coa-1520"))).toBe(325_000_00);
+  });
+});
+
+describe("transactionPostings — sales lines summed by the database", () => {
+  it("takes this account's sales from the one shared sum, signed as a liability", async () => {
+    const calls: string[] = [];
+    const supabase = fakeClient({
+      coa: LIABILITY_COA,
+      calls,
+      // Would be counted if the paged read still ran.
+      posRows: [{ net_sales_cents: 999_999 }],
+      posByAccount: [
+        { chart_of_accounts_id: "coa-2220", abs_cents: 300, lines: 2 },
+        { chart_of_accounts_id: "someone-else", abs_cents: 70_000, lines: 9 },
+      ],
+    });
+
+    expect(await transactionPostings.compute(ctx(supabase))).toBe(-300);
+    expect(calls).toContain('rpc.pos_net_sales_by_account({"p_end":"2026-02-01T00:00:00.000Z"})');
+    expect(calls.some((c) => c.startsWith("pos_line_items."))).toBe(false);
+  });
+
+  it("reads the sum once for every account in a run", async () => {
+    const calls: string[] = [];
+    const supabase = fakeClient({
+      coa: LIABILITY_COA,
+      calls,
+      posByAccount: [{ chart_of_accounts_id: "coa-2220", abs_cents: 300, lines: 2 }],
+    });
+    const shared = new Map<string, Promise<unknown>>();
+
+    await transactionPostings.compute({ ...ctx(supabase), shared });
+    await transactionPostings.compute({ ...ctx(supabase, "another-account"), shared });
+
+    expect(calls.filter((c) => c.startsWith("rpc.pos_net_sales_by_account"))).toHaveLength(1);
+  });
+
+  it("reads an account with no sales lines as contributing nothing, not as an error", async () => {
+    const supabase = fakeClient({ coa: LIABILITY_COA, posByAccount: [] });
+    expect(await transactionPostings.compute(ctx(supabase))).toBeNull();
   });
 });

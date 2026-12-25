@@ -17,7 +17,8 @@ import { loadBankLedgerInclusion, INCLUSION_COLUMNS } from "@/lib/finance/bankLe
 import type { BankLedgerInclusion, InclusionFacts } from "@/lib/finance/bankLedgerInclusion";
 import type { CoaRecord } from "@/lib/finance/financials/aggregateRows";
 import { sumManualFlowEntries } from "./manualFlowEntries";
-import { registerProvider } from "../registry";
+import { isMissingFunction } from "@/lib/supabase/missingFunction";
+import { registerProvider, sharedRead } from "../registry";
 import type { BalanceContext, BalanceProvider } from "../registry";
 
 /** Exclusive upper bound: the first instant after periodEnd's calendar day, UTC -- for the one source (pos_line_items, via square_orders.transaction_date) keyed by a timestamp rather than a plain date. */
@@ -53,7 +54,45 @@ async function fetchCoaRecord(supabase: SupabaseClient, coaId: string): Promise<
   };
 }
 
-async function sumPos(supabase: SupabaseClient, coaId: string, periodEnd: string, section: string): Promise<{ sum: number; count: number }> {
+/** Per account: the magnitude of every sales line coded straight to it, and how many there are. */
+type PosByAccount = Map<string, { absCents: number; lines: number }>;
+
+/**
+ * Sales lines for EVERY account before periodEnd, summed by the database in one
+ * read (migration 20270110090000), or null while that function is not there.
+ *
+ * The per-account select this replaces was ordered by id, which walks the
+ * whole of pos_line_items, and a recalculation ran it once per account on this
+ * provider -- about thirty passes over the largest table in the books, four at
+ * a time. That, not any one query, is what timed closes out.
+ */
+async function fetchPosByAccount(supabase: SupabaseClient, periodEnd: string): Promise<PosByAccount | null> {
+  const { data, error } = await supabase.rpc("pos_net_sales_by_account", { p_end: exclusiveEnd(periodEnd) });
+  if (error) {
+    if (isMissingFunction(error)) return null;
+    throw new Error(error.message);
+  }
+  const byAccount: PosByAccount = new Map();
+  for (const row of (data ?? []) as { chart_of_accounts_id: string; abs_cents: number | null; lines: number | null }[]) {
+    byAccount.set(row.chart_of_accounts_id, { absCents: Number(row.abs_cents ?? 0), lines: Number(row.lines ?? 0) });
+  }
+  return byAccount;
+}
+
+async function sumPos(ctx: BalanceContext, section: string): Promise<{ sum: number; count: number }> {
+  const { supabase, coaId, periodEnd } = ctx;
+  const byAccount = await sharedRead(ctx, `transactionPostings:posByAccount:${periodEnd}`, () =>
+    fetchPosByAccount(supabase, periodEnd),
+  );
+  if (byAccount) {
+    const own = byAccount.get(coaId);
+    if (!own) return { sum: 0, count: 0 };
+    // normalizeSignedCents signs a "pos" line by its magnitude, so the sum of
+    // the lines is the summed magnitude signed once.
+    return { sum: normalizeSignedCents(own.absCents, section, "pos"), count: own.lines };
+  }
+
+  // The function is not in the database yet: the read it replaces.
   const rows = await fetchAllRows<{ net_sales_cents: number | null }>(() =>
     supabase
       .from("pos_line_items")
@@ -65,7 +104,6 @@ async function sumPos(supabase: SupabaseClient, coaId: string, periodEnd: string
   const sum = rows.reduce((s, r) => s + normalizeSignedCents(r.net_sales_cents ?? 0, section, "pos"), 0);
   return { sum, count: rows.length };
 }
-
 async function sumInvoiceLines(supabase: SupabaseClient, coaId: string, periodEnd: string, section: string): Promise<{ sum: number; count: number }> {
   // invoice_line_items carries no date column of its own -- invoice_date
   // lives on the joined invoices row (mirrors fetchSources.ts's
@@ -339,7 +377,7 @@ export const transactionPostings: BalanceProvider = {
     const inclusion = await loadBankLedgerInclusion(supabase);
 
     const [pos, invoiceLines, expenses, splits, bank, bankSplits, refunds, manual] = await Promise.all([
-      sumPos(supabase, coaId, periodEnd, section),
+      sumPos(ctx, section),
       sumInvoiceLines(supabase, coaId, periodEnd, section),
       sumExpenses(supabase, coaId, periodEnd, section),
       sumExpenseSplits(supabase, coaId, periodEnd, section),

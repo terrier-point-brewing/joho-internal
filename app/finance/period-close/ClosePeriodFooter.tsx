@@ -37,6 +37,7 @@ import {
   type CloseTasksResponse,
 } from "../closeTasks";
 import CloseStep from "./CloseStep";
+import DifferenceBreakdown from "./DifferenceBreakdown";
 import { formatBalanceCents } from "@/lib/format";
 
 async function post(body: unknown): Promise<void> {
@@ -274,11 +275,7 @@ export default function ClosePeriodFooter({
           </p>
         )}
         {balancing !== null && balancing !== 0 && (
-          <p className="text-2xs text-faint max-w-prose">
-            The app cannot yet break this figure into its causes. In past months it has mostly been timing: a bill paid
-            from the Ramp wallet before month-end that settled after it, wages for a pay period that straddles
-            month-end, and taproom cash.
-          </p>
+          <DifferenceBreakdown periodEnd={periodEnd} differenceCents={balancing} />
         )}
       </CloseStep>
 

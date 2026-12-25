@@ -35,6 +35,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
+import { isMissingFunction } from "@/lib/supabase/missingFunction";
 import { loadBankLedgerInclusion, INCLUSION_COLUMNS } from "@/lib/finance/bankLedgerInclusion";
 import type { InclusionFacts } from "@/lib/finance/bankLedgerInclusion";
 import { registerProvider, sharedRead } from "../registry";
@@ -80,6 +81,15 @@ export function cashMovedByBankLines(rows: { amount_cents: number | null }[]): n
 }
 
 async function fetchCashTakenCents(supabase: SupabaseClient, periodEnd: string): Promise<number> {
+  // The database adds the cash tenders up itself where it can (migration
+  // 20270110090000), instead of sending every cash order's full payload.
+  const { data, error } = await supabase.rpc("square_tender_cents", {
+    p_end: exclusiveEnd(periodEnd),
+    p_type: CASH_TENDER_TYPE,
+  });
+  if (!error) return Number(data ?? 0);
+  if (!isMissingFunction(error)) throw new Error(error.message);
+
   const rows = await fetchAllRows<OrderTenders>(() =>
     supabase
       .from("square_orders")
