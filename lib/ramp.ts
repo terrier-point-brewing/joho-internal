@@ -848,13 +848,57 @@ export async function getRampBankTransactions(from?: string, to?: string): Promi
 // each was exercised against the live account (direct QuickBooks connection)
 // before being relied on. They run on their own token — see RAMP_WRITE_SCOPES.
 
-/** POST/PATCH to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */
-async function rampWrite(method: "POST" | "PATCH", path: string, body: unknown, what: string): Promise<unknown> {
+/** The accounting system Ramp is connected to, or was. Ramp allows one active connection at a time. */
+export interface RampAccountingConnection {
+  id:        string;
+  type:      string;         // API | CSV | DIRECT
+  provider:  string | null;  // the name shown in Ramp, e.g. "QuickBooks"
+  is_active: boolean;
+}
+
+/** Every accounting connection this business has had, active or not. Needs `accounting:read`. */
+export async function getRampAccountingConnections(): Promise<RampAccountingConnection[]> {
+  const token = await getRampToken();
+  const res = await fetch(`${RAMP_BASE}/accounting/all-connections`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const data: any = await res.json();
+  if (data?.error_v2) throw new Error(`Ramp accounting connections: ${data.error_v2.message}`);
+  if (!res.ok) throw new Error(`Ramp accounting connections: HTTP ${res.status}`);
+  return (data?.connections ?? []).map((c: Record<string, unknown>) => ({
+    id:        c.id as string,
+    type:      (c.connection_type as string | undefined) ?? "",
+    provider:  (c.remote_provider_name as string | null | undefined) ?? null,
+    is_active: c.is_active === true,
+  }));
+}
+
+// The three calls below follow Ramp's published reference and, unlike the
+// other writes here, have NOT yet been run against the live account.
+
+/** Make this app Ramp's accounting connection. It asks for no sync buttons: nothing is pushed anywhere. */
+export async function createRampAccountingConnection(providerName: string): Promise<void> {
+  await rampWrite("POST", "/accounting/connection", { remote_provider_name: providerName }, "Ramp accounting connection");
+}
+
+/** Relink a connection that was disconnected. Ramp refuses while another one is active. */
+export async function reactivateRampAccountingConnection(id: string): Promise<void> {
+  await rampWrite("POST", `/accounting/connection/${encodeURIComponent(id)}/reactivate`, undefined, "Ramp accounting connection");
+}
+
+/** Unlink the ACTIVE API connection; the endpoint takes no id, so callers check whose it is first. */
+export async function disconnectRampAccountingConnection(): Promise<void> {
+  await rampWrite("DELETE", "/accounting/connection", undefined, "Ramp accounting disconnect");
+}
+
+/** POST/PATCH/DELETE to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */
+async function rampWrite(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown, what: string): Promise<unknown> {
   const token = await getRampToken(RAMP_WRITE_SCOPES);
   const res = await fetch(`${RAMP_BASE}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body:    JSON.stringify(body),
+    body:    body === undefined ? undefined : JSON.stringify(body),
     cache:   "no-store",
   });
   const text = await res.text();
