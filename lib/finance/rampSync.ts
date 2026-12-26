@@ -13,7 +13,6 @@ import { readRampBankFeed } from "./rampBankFeed";
 import { setAsideArchivedBills, type ArchivedBillsResult } from "./rampArchivedBills";
 import { classifyTransfers, transferToLedgerRecord } from "./transferLedger";
 import { matchAllPendingPeriods } from "./payrollMatching";
-import { syncRampGlAccounts } from "./rampGlAccounts";
 import { codeTrustedSuggestions } from "./spendReview";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { chunk } from "@/lib/utils/chunk";
@@ -141,16 +140,6 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     billsArchived = { setAside: [], inClosedMonth: [], errors: [err instanceof Error ? err.message : String(err)] };
   }
 
-  // Ramp's category list, so a category can be looked up by account number
-  // when a row is coded from here. Best-effort like the three above, and last:
-  // nothing in this sync reads it, so it must never cost a day of movements.
-  let glAccounts: { synced: number; error?: string };
-  try {
-    glAccounts = await syncRampGlAccounts(supabase);
-  } catch (err) {
-    glAccounts = { synced: 0, error: err instanceof Error ? err.message : String(err) };
-  }
-
   // Card charges from a vendor that has only ever gone to one account get that
   // account now, marked as picked automatically for the Review queue. Last and
   // best-effort: a guess must never cost a day of movements.
@@ -167,7 +156,7 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     /** Why no bank lines came in, or null. Read back from cron_runs by the ramp-import alert. */
     bankFeedError: feed.ok ? null : feed.error,
     bankLinesHeld: feed.ok ? feed.held.length : 0,
-    bank, pruned, payrollMatched, billsSettled, billsArchived, glAccounts, autoCoded,
+    bank, pruned, payrollMatched, billsSettled, billsArchived, autoCoded,
   };
 }
 

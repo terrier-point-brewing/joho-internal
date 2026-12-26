@@ -15,8 +15,6 @@ import SummaryStatBar from "../components/SummaryStatBar";
 import MappingFilter from "../components/MappingFilter";
 import MappingStatusPill from "../components/MappingStatusPill";
 import AutoMapButton from "../components/AutoMapButton";
-import QbSyncBadge, { qbSyncFilterValue, QB_SYNC_FILTER_OPTIONS } from "../components/QbSyncBadge";
-import { normalizeQbSyncStatus } from "@/lib/finance/qbSyncStatus";
 import { LedgerTable, Th, CategoryBadges } from "../components/LedgerTable";
 import SortableTh from "@/app/components/ui/SortableTh";
 import SearchInput from "@/app/components/ui/SearchInput";
@@ -59,9 +57,6 @@ interface ExpenseRow {
   /** Derived by the API from expense_account_mappings -- not a column on `expenses`. */
   external_account_name: string | null;
   counterparty_key: string | null;
-  qb_sync_status: string | null;
-  qb_synced_at: string | null;
-  qb_remote_id: string | null;
   chart_of_accounts_id: string | null;
   mapping_source: "unmapped" | "rule" | "manual";
   unmapped_accepted: boolean;
@@ -106,7 +101,6 @@ const EXPENSE_CONTROLS: ControlsConfig<ExpenseRow> = {
   search: [{ param: "q", accessor: (e) => e.merchant_name ?? "" }],
   filters: [
     { param: "mapping", matches: (e, sel) => matchesMappingFilter(sel[0] as MappingFilterValue, isExpenseMapped(e) ? 1 : 0, 1, e.unmapped_accepted) },
-    { param: "qbsync", accessor: (e) => qbSyncFilterValue(e.qb_sync_status) },
     { param: "excluded", accessor: (e) => (e.excluded_at ? "excluded" : "active") },
     // An expense can carry several GL accounts once it is split, so this matches
     // on any of its resolved lines rather than the row's own chart_of_accounts_id.
@@ -129,12 +123,6 @@ function fmtDate(s: string | null) {
   if (!s) return "—";
   const [y, m, d] = s.split("-");
   return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
-
-// Ramp's qb_synced_at is a full ISO timestamp (unlike accounting_date). Show date + time.
-function fmtDateTime(s: string) {
-  const d = new Date(s);
-  return isNaN(d.getTime()) ? s : d.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 // ── Expandable expense row ─────────────────────────────────────────────────────
@@ -287,9 +275,6 @@ function ExpenseRowView({
             )}
           </div>
         </td>
-        <td className="px-4 py-2">
-          <QbSyncBadge status={e.qb_sync_status} rampObject={e.ramp_object} />
-        </td>
         <td className="px-4 py-2 text-right font-mono tabular-nums text-strong">
           {formatCurrencyCents(glMatchedCents)}
           {/* Under a GL filter the row is narrowed to its matching lines, so the
@@ -303,7 +288,7 @@ function ExpenseRowView({
 
       {expanded && (
         <tr className="border-t border-line/20">
-          <td colSpan={8} className="p-0">
+          <td colSpan={7} className="p-0">
             <div className="bg-canvas border-b border-line/60 px-10 py-3 flex flex-col gap-3">
               {/* Details */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-1.5 text-xs">
@@ -312,8 +297,6 @@ function ExpenseRowView({
                   ["Merchant category", e.merchant_category ?? e.sk_category_name ?? "—"],
                   ["Department", e.department_name ?? "—"],
                   ["Memo", e.memo ?? "—"],
-                  ["Synced to QB", e.qb_synced_at ? fmtDateTime(e.qb_synced_at) : "—"],
-                  ["QB ref", e.qb_remote_id ?? "—"],
                 ].map(([label, value]) => (
                   <div key={label} className="min-w-0">
                     <div className="text-2xs text-faint uppercase tracking-wider">{label}</div>
@@ -599,7 +582,6 @@ export default function ExpensesPage() {
   const totalSpend   = glFilter.length > 0
     ? statRows.reduce((s, e) => s + narrowToGl(e.glLines, (l) => l.chartOfAccountsId, glFilter).reduce((t, l) => t + l.amountCents, 0), 0)
     : statRows.reduce((s, e) => s + e.amount_cents, 0);
-  const inQbCount    = statRows.filter((e) => normalizeQbSyncStatus(e.qb_sync_status) === "synced").length;
 
   return (
     <>
@@ -609,8 +591,6 @@ export default function ExpensesPage() {
           <DateRangeFilter from={from} to={to} onChange={(f, t) => setRange({ from: f, to: t })} />
           <MappingFilter value={(filters.mapping?.[0] as MappingFilterValue) ?? "all"}
             onChange={(v) => setFilter("mapping", v === "all" ? [] : [v])} />
-          <FilterSelect label="QB Sync" options={QB_SYNC_FILTER_OPTIONS} value={filters.qbsync ?? []}
-            onChange={(v) => setFilter("qbsync", v)} />
           <FilterSelect label="Excluded" options={EXCLUDED_FILTER_OPTIONS} value={filters.excluded ?? []}
             onChange={(v) => setFilter("excluded", v)} />
           <GlAccountFilter accounts={accounts} value={filters.gl?.[0] ?? null}
@@ -672,7 +652,6 @@ export default function ExpensesPage() {
                 <Th label="GL Account" />
                 <SortableTh sortKey="state" label="Status" sort={sort} onSort={toggleSort} />
                 <Th label="Mapping" />
-                <Th label="QB Sync" />
                 <SortableTh sortKey="amount" label="Amount" sort={sort} onSort={toggleSort} align="right" />
               </>
             }>
@@ -701,7 +680,6 @@ export default function ExpensesPage() {
           stats={[
             { label: "Expenses", value: totalCount },
             { label: "Mapped", value: `${mappedCount} / ${totalCount}`, tone: mappedCount < totalCount ? "accent" : "secondary" },
-            { label: "In QuickBooks", value: `${inQbCount} / ${totalCount}` },
             { label: "Total spend", value: formatCurrencyCents(totalSpend) },
           ]}
         />

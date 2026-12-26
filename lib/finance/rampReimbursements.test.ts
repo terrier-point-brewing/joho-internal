@@ -22,7 +22,6 @@ function claim(over: Partial<RampReimbursement> = {}): RampReimbursement {
     accounting_date: "2026-05-06",
     payment_processed_at: "2026-05-09T00:47:39+00:00",
     payment_id: "CRBWEJU6-1234",
-    sync_status: "NOT_SYNC_READY",
     accounting_field_selections: [],
     line_items: [],
     ...over,

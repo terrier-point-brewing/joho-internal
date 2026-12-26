@@ -21,8 +21,6 @@ import GlAccountFilter from "../components/GlAccountFilter";
 import MappingFilter from "../components/MappingFilter";
 import { matchesMappingFilter, type MappingFilterValue } from "@/lib/finance/mappingStatus";
 import RunJobButton from "@/app/components/RunJobButton";
-import QbSyncBadge, { qbSyncFilterValue, QB_SYNC_FILTER_OPTIONS } from "../components/QbSyncBadge";
-import { normalizeQbSyncStatus } from "@/lib/finance/qbSyncStatus";
 import { useTableControls } from "@/app/components/ui/useTableControls";
 import type { ControlsConfig } from "@/lib/table/types";
 import {
@@ -45,7 +43,6 @@ interface BankRow {
   affects_pl: boolean; transaction_date: string | null; chart_of_accounts_id: string | null;
   mapping_source: "unmapped" | "rule" | "manual";
   unmapped_accepted: boolean;
-  qb_sync_status: string | null; qb_synced_at: string | null; qb_remote_id: string | null;
   /** The line's GL allocation, empty on all but a split balance-sheet movement. */
   gl_splits: BankSplitRow[];
 }
@@ -77,7 +74,6 @@ const BANK_CONTROLS: ControlsConfig<BankRow> = {
   search: [{ param: "q", accessor: (r) => [r.counterparty_name, r.description] }],
   filters: [
     { param: "flow", accessor: (r) => r.flow_type },
-    { param: "qbsync", accessor: (r) => qbSyncFilterValue(r.qb_sync_status) },
     // A bank line carries several GL accounts once it is split, so this matches
     // on any of its posting lines. A plain accessor on `chart_of_accounts_id`
     // was enough while one row meant one account; on a split row that column is
@@ -284,7 +280,6 @@ export default function BankLedgerPage() {
   // Summary stats — always computed over the full `rows` array, never the page slice below.
   const needsReview = rows.filter((r) => r.flow_type === "unclassified" && !r.unmapped_accepted).length;
   const plNet = rows.filter((r) => r.affects_pl).reduce((s, r) => s + r.amount_cents, 0);
-  const inQbCount = rows.filter((r) => normalizeQbSyncStatus(r.qb_sync_status) === "synced").length;
 
   const { rows: visible, search, filters, sort, setSearch, setFilter, toggleSort, reset, activeCount } =
     useTableControls(rows, BANK_CONTROLS);
@@ -306,8 +301,6 @@ export default function BankLedgerPage() {
           <DateRangeFilter from={from} to={to} onChange={(f, t) => setRange({ from: f, to: t })} />
           <FilterSelect label="Flow" options={FLOW_OPTIONS} value={filters.flow ?? []}
             onChange={(v) => setFilter("flow", v)} />
-          <FilterSelect label="QB Sync" options={QB_SYNC_FILTER_OPTIONS} value={filters.qbsync ?? []}
-            onChange={(v) => setFilter("qbsync", v)} />
           <MappingFilter value={(filters.mapping?.[0] as MappingFilterValue) ?? "all"}
             onChange={(v) => setFilter("mapping", v === "all" ? [] : [v])} />
           <GlAccountFilter accounts={accounts} value={filters.gl?.[0] ?? null}
@@ -345,7 +338,7 @@ export default function BankLedgerPage() {
         <div className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-4">
           <LedgerTable fill head={<>
             <SortableTh label="Date" sortKey="date" sort={sort} onSort={toggleSort} />
-            <Th label="Counterparty" /><Th label="Description" /><Th label="Flow" /><Th label="P&L" /><Th label="QB Sync" />
+            <Th label="Counterparty" /><Th label="Description" /><Th label="Flow" /><Th label="P&L" />
             <SortableTh label="Amount" sortKey="amount" sort={sort} onSort={toggleSort} align="right" />
           </>}>
             {pagedVisible.map((r) => (
@@ -368,7 +361,6 @@ export default function BankLedgerPage() {
                 <td className="px-4 py-2">
                   {r.affects_pl ? <Badge tone="success">Counted</Badge> : <span className="text-2xs text-faint">—</span>}
                 </td>
-                <td className="px-4 py-2"><QbSyncBadge status={r.qb_sync_status} rampObject="bank" /></td>
                 <td className="px-4 py-2 text-right font-mono tabular-nums text-strong">{formatCurrencyCents(r.amount_cents)}</td>
               </tr>
               {/* The editor gets the whole width of the table rather than the
@@ -378,7 +370,7 @@ export default function BankLedgerPage() {
                   was typed into it. */}
               {splitEditId === r.id && (
                 <tr className="border-t border-line/20">
-                  <td colSpan={7} className="px-4 pb-3">
+                  <td colSpan={6} className="px-4 pb-3">
                     <BankSplitPanel
                       rowId={r.id}
                       parentAmountCents={r.amount_cents}
@@ -406,7 +398,6 @@ export default function BankLedgerPage() {
         <SummaryStatBar stats={[
           { label: "Lines", value: rows.length },
           { label: "Needs review", value: needsReview, tone: needsReview > 0 ? "accent" : "secondary" },
-          { label: "In QuickBooks", value: `${inQbCount} / ${rows.length}` },
           { label: "P&L impact", value: formatCurrencyCents(plNet) },
         ]} />
       )}

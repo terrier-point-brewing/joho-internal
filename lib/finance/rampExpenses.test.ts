@@ -15,8 +15,6 @@ function txn(over: Partial<RampTransaction> = {}): RampTransaction {
     state: "CLEARED",
     user_transaction_time: "2026-06-15T14:00:00Z",
     accounting_date: "2026-06-15T00:00:00Z",
-    sync_status: "SYNCED",
-    qb_synced_at: "2026-06-16T02:00:00Z",
     gl_account: { id: "gl-1", external_id: "6000", name: "Meals & Entertainment" },
     gl_coding_source: "MANUAL",
     original_transaction_id: null,
@@ -34,7 +32,7 @@ function bill(over: Partial<RampBill> = {}): RampBill {
     id: "b1", amount: 130.44, currency_code: "USD", vendor_name: "RahrBSG",
     status: "PAID", issued_at: "2026-05-19T00:00:00Z", accounting_date: "2026-05-19T00:00:00Z",
     due_at: "2026-06-18T00:00:00Z", paid_at: "2026-07-08T16:20:00Z", memo: "malt", invoice_number: "INV-1",
-    sync_status: "BILL_SYNCED", approval_status: "APPROVED", remote_id: "qb-bill-9",
+    approval_status: "APPROVED",
     payment_method: "CHECK", payment_transaction_ids: [], payment_sent_on: null,
     line_items: [
       { id: "line-a", amount: 100.00, memo: "malt", accounting_field_selections: [glSelection("COGS:Raw Materials", "5110")] },
@@ -57,9 +55,8 @@ describe("rampBillToExpenseRecords", () => {
     expect(recs[1]).toMatchObject({ source_transaction_id: "b1:1", amount_cents: -3044, external_account_code: "5120" });
     expect(recs[0].card_holder_name).toBeNull();
     expect(recs[0].department_name).toBeNull();
-    // Every line item inherits the bill's QB sync state + remote id; synced_at is bill-null.
-    expect(recs[0]).toMatchObject({ qb_sync_status: "BILL_SYNCED", qb_remote_id: "qb-bill-9", qb_synced_at: null });
-    expect(recs[1]).toMatchObject({ qb_sync_status: "BILL_SYNCED", qb_remote_id: "qb-bill-9" });
+    // What Ramp had sent to QuickBooks is a finished record; an import must not write over it.
+    for (const rec of recs) expect(Object.keys(rec).filter((k) => k.startsWith("qb_"))).toEqual([]);
   });
 
   // expenses.state is upper-case-only (CHECK expenses_state_upper_check) so the
@@ -302,9 +299,6 @@ describe("rampTxnToExpenseRecord", () => {
       external_account_id: "gl-1",
       external_account_name: "Meals & Entertainment",
       external_account_code: "6000",
-      qb_sync_status: "SYNCED",
-      qb_synced_at: "2026-06-16T02:00:00Z",
-      qb_remote_id: null,
     });
   });
 
