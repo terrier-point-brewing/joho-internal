@@ -72,6 +72,11 @@ export interface TaxTask {
   confirmation_number: string | null; amount_paid_cents: number | null;
   submitted_on: string | null; notes: string | null;
   completed_at: string | null; completed_by: string | null;
+  /** The general manager's approval, then their final review — see lib/tax/managerReview.ts. */
+  gm_approval_requested_at: string | null; gm_approval_requested_by: string | null;
+  gm_approved_at: string | null; gm_approved_by: string | null;
+  gm_handed_off_at: string | null; gm_reviewed_at: string | null;
+  gm_reviewed_by: string | null; mailed_on: string | null;
   created_at: string; updated_at: string;
 }
 export interface TaxTaskFile {

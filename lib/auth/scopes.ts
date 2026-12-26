@@ -19,7 +19,7 @@
  * `catalog`); a subtab needing finer gating than its parent domain -> sub-leaf
  * (`finance.tax.filing`).
  *
- * Thirty-four leaves across nine families. Interior nodes are grantable too:
+ * Thirty-five leaves across nine families. Interior nodes are grantable too:
  * `finance.tax` is a real key, and a bare `finance` grant rolls down into all
  * of `finance.tax.*` by dot-prefix. A SIBLING leaf grant confers nothing on its
  * section — `finance.tax:operate` does not resolve `finance.access` — which is
@@ -100,6 +100,11 @@ export const SCOPES = {
   "org.users": { label: "Users", section: "org" },
   "org.business": { label: "Business", section: "org" },
   "org.jobs": { label: "Cron Jobs", section: "org" },
+  // Reading the finished tax returns and signing them off: the general
+  // manager's part. Outside `finance` on purpose — a finance grant must not
+  // roll down into it, because whoever filed a return should not be the one who
+  // reviews it, and holding it must not open anything else in finance.
+  "org.tax_signoff": { label: "Tax sign-off", section: "org" },
   // App-wide reskin. Split out of brand.guide, which used to conflate editing
   // brand CONTENT with restyling the internal app for every user.
   "org.appearance": { label: "Appearance", section: "org" },

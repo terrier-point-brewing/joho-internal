@@ -105,6 +105,10 @@ export const CAP = {
   // and rolls down from a `finance.tax: operate` grant. The SSN does not.
   taxCredentialReveal: { scope: "finance.tax.pii", level: "operate" },
 
+  // The general manager's reports on finished returns, and signing them off.
+  taxSignoffRead: { scope: "org.tax_signoff", level: "read" },
+  taxSignoff: { scope: "org.tax_signoff", level: "operate" },
+
   payrollRead: { scope: "payroll", level: "read" },
   payrollOperate: { scope: "payroll", level: "operate" },
   payrollManage: { scope: "payroll", level: "manage" },

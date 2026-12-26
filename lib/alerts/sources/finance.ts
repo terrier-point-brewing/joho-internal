@@ -17,6 +17,9 @@ import { listDuplicateReview } from "@/lib/finance/duplicateReview";
 import { countUnassignedLines, totalUnassigned } from "@/lib/finance/unassignedLines";
 import { getParty } from "@/lib/tax/registry";
 import { listSchedules } from "@/lib/tax/schedules";
+import { getFilingGuide } from "@/lib/tax/guides";
+import { reviewPath, reviewState, type ReviewState } from "@/lib/tax/managerReview";
+import { filingLabel, listReviewTasks } from "@/lib/tax/reviews";
 import { taskDueStatus } from "@/lib/tax/taskDueStatus";
 import { listTasks } from "@/lib/tax/tasks";
 import { readRecentRecalculations } from "@/lib/finance/balances/recalculationLog";
@@ -28,7 +31,7 @@ import {
   type CloseEvent,
 } from "./closeReadiness";
 import { rampImportItems, type RampImportRun } from "./rampImport";
-import { agedSeverity, dollars, periodLabel, plural, shortDate } from "./helpers";
+import { agedSeverity, daysOld, dollars, isoDate, periodLabel, plural, shortDate } from "./helpers";
 
 // ── Month-end close ──────────────────────────────────────────────────────────
 // Everything the Close button would refuse on, for every month still open: an
@@ -158,6 +161,13 @@ export const balanceClose: AlertSource = {
 
 // ── Tax filings due ──────────────────────────────────────────────────────────
 
+/** What the finance controller does next on an open return. */
+const FILING_NEXT: Partial<Record<ReviewState, string>> = {
+  none: "Check the figures and send it to the general manager to approve.",
+  approval: "Waiting for the general manager to approve it.",
+  approved: "Approved by the general manager. Submit it, pay it and record it.",
+};
+
 export const taxFilings: AlertSource = {
   key: "tax-filings",
   label: "Tax filings due",
@@ -179,13 +189,51 @@ export const taxFilings: AlertSource = {
       items.push({
         key: `tax:${t.id}`,
         title: `${label} ${urgency === "overdue" ? "was due" : "is due"} ${t.due_date}`,
-        detail: `Period ${t.period_start} to ${t.period_end}. Open it and follow the four steps: check, file, pay, record.`,
+        detail: `Period ${t.period_start} to ${t.period_end}. ${FILING_NEXT[reviewState(t)]}`,
         href: `/finance/tax/${t.id}`,
         severity: urgency === "overdue" ? "danger" : "info",
         when: t.due_date,
       });
     }
     return items;
+  },
+};
+
+// ── Tax returns for the general manager ──────────────────────────────────────
+
+/** Days before the due date at which an approval or a posting turns urgent. */
+const DEADLINE_URGENT_DAYS = 3;
+/** Days a final report with nothing to post may wait before it turns urgent. */
+const REVIEW_URGENT_DAYS = 7;
+
+export const taxReviews: AlertSource = {
+  key: "tax-reviews",
+  label: "Tax returns to approve and review",
+  section: "finance",
+  href: "/home/tax-reviews",
+  requires: CAP.taxSignoff,
+  async load(admin, { today }) {
+    const tasks = await listReviewTasks(admin, { waitingOnly: true });
+    return tasks.map((t): AlertItem => {
+      const toApprove = reviewState(t) === "approval";
+      const byMail = !!getFilingGuide(t.filing_key)?.mail;
+      const byDueDate = toApprove || byMail;
+      const period = `Period ${t.period_start} to ${t.period_end}.`;
+      return {
+        key: `tax-review:${t.id}`,
+        title: `${toApprove ? "Approve" : byMail ? "Review and post" : "Review"}: ${filingLabel(t.filing_key)}`,
+        detail: toApprove
+          ? `${period} Nothing is submitted or paid until you approve it. Due ${t.due_date}.`
+          : byMail
+            ? `${period} Paid. Print and post the forms by ${t.due_date}, then sign off.`
+            : `${period} Filed and paid. Read the final report and sign off.`,
+        href: reviewPath(t.id),
+        severity: byDueDate
+          ? daysOld(t.due_date, today) >= -DEADLINE_URGENT_DAYS ? "danger" : "info"
+          : agedSeverity(t.gm_handed_off_at, today, REVIEW_URGENT_DAYS),
+        when: byDueDate ? t.due_date : isoDate(t.gm_handed_off_at),
+      };
+    });
   },
 };
 
@@ -439,4 +487,4 @@ export const quickbooksClose: AlertSource = {
   },
 };
 
-export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampImport, rampOpenBills, balanceClose, quickbooksClose, taxFilings, connections];
+export const FINANCE_SOURCES: AlertSource[] = [payrollGusto, rampImport, rampOpenBills, balanceClose, quickbooksClose, taxFilings, taxReviews, connections];

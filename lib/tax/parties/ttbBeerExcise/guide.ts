@@ -152,9 +152,9 @@ export const ttbBeerExciseGuide: FilingGuide = {
   method: "online",
   portalName: "Pay.gov",
   fileSteps: () => [
-    "Open the Pay.gov form (TTB F 5130.Pilot-B) and continue to the form.",
+    "Sign in to Pay.gov with the general manager's login, open the form (TTB F 5130.Pilot-B) and continue to it.",
     "Fill it in from top to bottom. The list below is in the same order as the form.",
-    "Leave every box that isn't listed at zero or unticked.",
+    "Leave every box that isn't listed at zero or unticked. The contact and signature are the general manager's, not yours.",
     "Line 15 on Pay.gov must match Line 15 below. If it doesn't, stop and tell an admin.",
   ],
   entryGroups,
@@ -163,7 +163,7 @@ export const ttbBeerExciseGuide: FilingGuide = {
     steps: (amount) => [
       `After the form, Pay.gov asks for payment. The amount is ${amount}.`,
       "Choose bank account (ACH) and enter the bank details below.",
-      "Save the confirmation as a PDF — step 4 needs its Pay.gov Tracking ID.",
+      "Save the confirmation as a PDF — step 5 needs its Pay.gov Tracking ID.",
     ],
     needsBankAccount: true,
   },

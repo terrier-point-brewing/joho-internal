@@ -19,6 +19,9 @@ const MIGRATION = join(process.cwd(), "supabase/migrations/20260826_role_permiss
 // The finance role arrived later, with its own seed.
 const FINANCE_MIGRATION = join(process.cwd(), "supabase/migrations/20270104100000_finance_role.sql");
 
+// The brewer preset gained the general manager's tax sign-off later.
+const TAX_SIGNOFF_MIGRATION = join(process.cwd(), "supabase/migrations/20270112090000_tax_gm_review.sql");
+
 function seedFromMigration(path = MIGRATION): Record<string, ScopeGrants> {
   const sql = readFileSync(path, "utf8");
   const start = sql.indexOf("insert into role_permission_grants");
@@ -36,6 +39,7 @@ function seedFromMigration(path = MIGRATION): Record<string, ScopeGrants> {
 
 describe("role bundle seed parity", () => {
   const seeded = seedFromMigration();
+  seeded.brewer = { ...seeded.brewer, ...seedFromMigration(TAX_SIGNOFF_MIGRATION).brewer };
 
   it("parsed something at all", () => {
     // A regex that silently matches nothing would make every assertion below

@@ -65,6 +65,12 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
         sources: ["ramp-import", "ramp-open-bills"],
       },
       {
+        key: "tax",
+        title: "File and pay taxes",
+        summary: "On the general manager's behalf: every return prepared, approved by them, then filed and paid.",
+        sources: ["tax-filings"],
+      },
+      {
         key: "close",
         title: "Reconcile and close the month",
         summary: "The month closed here, then its journal uploaded to QuickBooks and closed there.",
@@ -91,9 +97,9 @@ export const CHECKLISTS: Record<ChecklistKey, Checklist> = {
       },
       {
         key: "tax",
-        title: "File and pay taxes",
-        summary: "Every filing prepared, submitted and paid, in its portal or by post.",
-        sources: ["tax-filings"],
+        title: "Approve and review tax returns",
+        summary: "Every return approved before it is submitted, then its final report read, posted if it goes by mail, and signed off.",
+        sources: ["tax-reviews"],
       },
     ],
   },

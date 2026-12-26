@@ -110,26 +110,30 @@ export const ncDorBeerExciseGuide: FilingGuide = {
   method: "mail",
   portalName: "NC DOR, by post",
   fileSteps: (ctx) => [
-    `Download both forms below. They already carry the brewery's details; this is the ${monthYear(ctx.periodEnd)} return.`,
+    `Download both forms below. They already carry the brewery's details and the general manager's signature; this is the ${monthYear(ctx.periodEnd)} return.`,
     "Type the figures below into the boxes with the same names. Type them — NC DOR does not accept handwriting — and use no commas.",
-    "Print both forms, then sign and date each one.",
-    `Post the two originals (not photocopies) to the address below, postmarked by ${usDate(ctx.dueDate)}. If that day is a weekend or state holiday, the next business day counts.`,
-    "Scan or photograph the signed forms before posting — step 4 asks for them.",
+    "Check that the general manager's signature and the date show on both forms.",
+    "Save each finished form as a PDF and attach both below. Don't post them: the general manager prints and posts them once the tax is paid.",
   ],
   entryGroups,
   amountDueCents: (fields) =>
     fields.cents_total_payment_due == null ? null : floorCentsToWholeDollar(fields.cents_total_payment_due),
   mail: {
+    steps: (ctx) => [
+      "Download the two finished forms from the files below and print both. Check that your signature and the date show on each.",
+      "Put both printed forms in an envelope. No payment goes in with them: it was made online.",
+      `Post it to the address below, postmarked by ${usDate(ctx.dueDate)}. If that day is a weekend or state holiday, the next business day counts.`,
+    ],
     enclose: ["Form B-C-710, signed and dated", "Form B-C-715, signed and dated"],
     addressLines: ["North Carolina Department of Revenue", "PO Box 25000", "Raleigh, NC 27640"],
   },
   pay: {
     steps: (amount, ctx) => [
-      "The payment does not go in the envelope. Pay online in the NC DOR eBusiness Center and sign in with the brewery's NCID.",
+      "Pay online in the NC DOR eBusiness Center. Sign in with the general manager's NCID.",
       `Choose the alcoholic beverage (beer) tax, the period ${monthYear(ctx.periodEnd)}, and pay ${amount}.`,
       "Choose bank draft and enter the bank details below — it has no fee. A card costs $2 per $100.",
       `Submit before 5 pm Eastern on the business day before ${usDate(ctx.dueDate)}. A late payment loses the 2% discount.`,
-      "Keep the confirmation page open — step 4 needs its confirmation number. Save it as a PDF.",
+      "Save the confirmation page as a PDF before closing it — step 5 needs its confirmation number.",
     ],
     needsBankAccount: true,
     portal: { name: "NC DOR eBusiness Center", url: NC_DOR_EBUSINESS_CENTER_URL },

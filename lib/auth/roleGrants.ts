@@ -72,6 +72,10 @@ export const ROLE_BUNDLES: Record<UserRole, ScopeGrants> = {
     // Excise rates are tax reference data rendered inside Export Settings.
     // A leaf-only grant: it confers nothing else in finance.
     "finance.tax.filing": "read",
+    // The general manager holds this preset. Reports on finished tax returns
+    // and the sign-off, nothing else in finance. Seeded by
+    // 20270112090000_tax_gm_review.sql.
+    "org.tax_signoff": "operate",
   },
 
   viewer: {

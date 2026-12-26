@@ -10,6 +10,7 @@
  * they're testable with a stub, same convention as
  * lib/tax/backfillLineItemTaxes.ts): everything else.
  */
+import { LOCKED_MESSAGE } from "./managerReview";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Frequency, TaxPartyTemplate, TaxPeriod, TaxSchedule, TaxTask, TaxTaskStatus, WorksheetData } from "./types";
 import { addDaysIso } from "./period";
@@ -178,13 +179,17 @@ export async function listTasks(sb: SupabaseClient, filter: ListTasksFilter = {}
 }
 
 export async function saveWorksheet(sb: SupabaseClient, id: string, worksheet: WorksheetData): Promise<TaxTask> {
+  // The filter, not only the routes' check: a refresh takes a while, and the
+  // return may be sent for approval meanwhile. What is approved can't change.
   const { data, error } = await sb
     .from("tax_tasks")
     .update({ worksheet })
     .eq("id", id)
+    .is("gm_approval_requested_at", null)
     .select("*")
-    .single();
+    .maybeSingle();
   if (error) throw new Error(error.message);
+  if (!data) throw new Error(LOCKED_MESSAGE);
   return data as TaxTask;
 }
 
@@ -194,6 +199,8 @@ export interface CompleteTaskInput {
   submitted_on: string | null;
   notes: string | null;
   userId: string;
+  /** Send it to the general manager, clearing any earlier sign-off. */
+  handOff: boolean;
 }
 
 export async function completeTask(sb: SupabaseClient, id: string, input: CompleteTaskInput): Promise<TaxTask> {
@@ -208,6 +215,7 @@ export async function completeTask(sb: SupabaseClient, id: string, input: Comple
       notes: input.notes,
       completed_at: nowIso,
       completed_by: input.userId,
+      ...(input.handOff ? { gm_handed_off_at: nowIso, gm_reviewed_at: null, gm_reviewed_by: null } : {}),
     })
     .eq("id", id)
     .select("*")

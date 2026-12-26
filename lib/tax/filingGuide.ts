@@ -4,6 +4,12 @@
  * filed, which box takes which number, what to pay and how, and what proof to
  * bring back.
  *
+ * The reader is the finance controller, who files and pays on the general
+ * manager's behalf: with the general manager's logins, bank account and
+ * signature. The one thing they never do is post paper. That, and a read of
+ * what was submitted, is the general manager's part (`mail`, and
+ * `managerSteps` in ./managerReview).
+ *
  * One guide per filing obligation, declared in code beside its party template
  * (`lib/tax/parties/<party>/guide.ts`) for the same reason the template is: a
  * filing is behaviour, not a row someone can type. Guides are pure — no
@@ -51,9 +57,13 @@ export interface FilingGuide {
   method: FilingMethod;
   /** Short name for where the return goes, used on the button and in the steps. */
   portalName: string;
-  /** Step 2, as short imperative sentences in the order they are done. */
+  /**
+   * Short imperative sentences in the order they are done. For an online
+   * filing this files the return, once it is approved; for a postal one it only gets the
+   * forms filled in — posting them is the general manager's (`mail.steps`).
+   */
   fileSteps(ctx: GuideContext): string[];
-  /** Step 2's box-by-box list. */
+  /** The box-by-box list. */
   entryGroups(fields: WorksheetFields, ctx: GuideContext): GuideEntryGroup[];
   /**
    * What must actually be paid, in cents, in the form's own rounding. `null`
@@ -61,21 +71,23 @@ export interface FilingGuide {
    * the number the completion gate compares the recorded payment against.
    */
   amountDueCents(fields: WorksheetFields): number | null;
-  /** Postal filing only. */
+  /** Postal filing only: the part the general manager does, on their report. */
   mail?: {
+    /** How to post it, as short imperative sentences read by the general manager. */
+    steps(ctx: GuideContext): string[];
     /** What goes in the envelope. */
     enclose: string[];
     addressLines: string[];
   };
   pay: {
-    /** Step 3, as short imperative sentences. `amount` is already formatted. */
+    /** Step 4, as short imperative sentences. `amount` is already formatted. */
     steps(amount: string, ctx: GuideContext): string[];
     /** Show the bank account (with its unmask control) beside the steps. */
     needsBankAccount: boolean;
     /** Where payment is made when that is NOT where the return is filed. */
     portal?: { name: string; url: string };
   };
-  /** The proof recorded in step 4. */
+  /** The proof recorded in step 5. */
   reference: { label: string; hint: string };
 }
 

@@ -19,9 +19,9 @@ describe("ROLE_BUNDLES", () => {
     }
   });
 
-  it("grants admin on all 34 scopes for the admin role", () => {
+  it("grants admin on all 35 scopes for the admin role", () => {
     const scopeKeys = Object.keys(SCOPES) as ScopeKey[];
-    expect(scopeKeys.length).toBe(34);
+    expect(scopeKeys.length).toBe(35);
     for (const scope of scopeKeys) {
       expect(effectiveLevel(ROLE_BUNDLES.admin, scope)).toBe("admin");
     }

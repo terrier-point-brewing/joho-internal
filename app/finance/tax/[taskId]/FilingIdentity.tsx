@@ -19,6 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 import { fetchJson } from "@/app/production/hooks/queries";
 import type { TaxTask } from "@/lib/tax/types";
+import { buildIdentityValues } from "@/lib/tax/identityValues";
 import { registrationKindKey } from "@/lib/tax/registrations";
 import { bankAccountTypeLabel } from "@/lib/tax/bankAccount";
 import {
@@ -129,7 +130,7 @@ export function useFilingIdentity(task: TaxTask | undefined, party: TaxPartyMeta
 
   const representativeRows: IdentityRow[] = representative
     ? [
-        { label: "Name of Contact Person", value: representative.name || "—" },
+        { label: "Contact and Signatory", value: representative.name || "—" },
         { label: "Contact Email", value: representative.email || "—" },
         { label: "Contact Phone", value: representative.phone || "—" },
         { label: "State of Domicile", value: representative.state || "—" },
@@ -151,25 +152,6 @@ export function useFilingIdentity(task: TaxTask | undefined, party: TaxPartyMeta
     .filter((field) => field.identityGroup !== "registrations")
     .map((field) => ({ label: field.label, value: values?.[field.key] || "—" }));
 
-  const plain: Record<string, string> = {
-    legal_name: entity?.legal_name ?? "",
-    premises_street: [entity?.premises_address_line1, entity?.premises_address_line2].filter(Boolean).join(", "),
-    premises_city_line: [
-      [entity?.premises_city, entity?.premises_county && `${entity.premises_county} County`, entity?.premises_state]
-        .filter(Boolean)
-        .join(", "),
-      entity?.premises_postal_code,
-    ]
-      .filter(Boolean)
-      .join(" "),
-    contact_name: representative?.name ?? "",
-    contact_phone: representative?.phone ?? "",
-    contact_email: representative?.email ?? "",
-  };
-  for (const req of requiredRegistrations) {
-    if (!req.sensitive && req.number) plain[`reg:${registrationKindKey(req.authorityKey, req.registrationKey)}`] = req.number;
-  }
-
   return {
     isLoading: profileQuery.isLoading || entityLoading || representativeLoading || bankLoading,
     registrations,
@@ -177,7 +159,7 @@ export function useFilingIdentity(task: TaxTask | undefined, party: TaxPartyMeta
     representative: representativeRows,
     bank,
     settings,
-    values: plain,
+    values: buildIdentityValues(entity, representative, requiredRegistrations),
   };
 }
 
