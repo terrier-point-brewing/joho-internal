@@ -55,7 +55,7 @@ function FinanceTaxPageInner() {
     <main className="px-4 sm:px-6">
       <StickyHeader>
         <FinanceNav mobile />
-        <PageHeader title="Tax" description="Returns to file and pay" />
+        <PageHeader title="Tax" description="Returns to file and pay on the general manager's behalf" />
         <TabBar tabs={tabs} activeKey={tab} onSelect={setTab} className="mb-0" />
       </StickyHeader>
 

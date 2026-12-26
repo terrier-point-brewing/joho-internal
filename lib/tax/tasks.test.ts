@@ -342,6 +342,14 @@ describe("getTask / listTasks / saveWorksheet / completeTask", () => {
     notes: null,
     completed_at: null,
     completed_by: null,
+    gm_approval_requested_at: null,
+    gm_approval_requested_by: null,
+    gm_approved_at: null,
+    gm_approved_by: null,
+    gm_handed_off_at: null,
+    gm_reviewed_at: null,
+    gm_reviewed_by: null,
+    mailed_on: null,
     created_at: "2026-06-01T00:00:00Z",
     updated_at: "2026-06-01T00:00:00Z",
   };
@@ -390,7 +398,7 @@ describe("getTask / listTasks / saveWorksheet / completeTask", () => {
       from: (table: string) => ({
         update: (payload: unknown) => {
           recorded.push({ table, op: "update", payload });
-          return { eq: () => ({ select: () => ({ single: () => Promise.resolve({ data: { ...sampleTask, worksheet: { fields: { a: 1 } } }, error: null }) }) }) };
+          return { eq: () => ({ is: () => ({ select: () => ({ maybeSingle: () => Promise.resolve({ data: { ...sampleTask, worksheet: { fields: { a: 1 } } }, error: null }) }) }) }) };
         },
       }),
     } as unknown as SupabaseClient;
@@ -399,6 +407,13 @@ describe("getTask / listTasks / saveWorksheet / completeTask", () => {
 
     expect(result.worksheet).toEqual({ fields: { a: 1 } });
     expect(recorded[0].payload).toMatchObject({ worksheet: { fields: { a: 1 } } });
+  });
+
+  it("saveWorksheet refuses a return that was sent for approval meanwhile", async () => {
+    const client = {
+      from: () => ({ update: () => ({ eq: () => ({ is: () => ({ select: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }) }),
+    } as unknown as SupabaseClient;
+    await expect(saveWorksheet(client, "T1", { fields: { a: 1 } })).rejects.toThrow("Take it back first");
   });
 
   it("completeTask sets status=completed plus confirmation fields and completed_by", async () => {
@@ -428,6 +443,7 @@ describe("getTask / listTasks / saveWorksheet / completeTask", () => {
       submitted_on: "2026-07-15",
       notes: "filed on time",
       userId: "USER_1",
+      handOff: false,
     });
 
     expect(result.status).toBe("completed");

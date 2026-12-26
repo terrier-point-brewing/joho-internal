@@ -38,6 +38,13 @@ describe("filing guides", () => {
     expect(Array.isArray(guide.entryGroups({}, ctx))).toBe(true);
     if (guide.method === "mail") expect(guide.mail?.addressLines.length).toBeGreaterThan(0);
   });
+
+  it("NC DOR beer excise: the finance controller never posts; the general manager does", () => {
+    const guide = getFilingGuide("nc_dor_beer_excise")!;
+    const controller = [...guide.fileSteps(ctx), ...guide.pay.steps("$1.00", ctx)].join(" ");
+    expect(controller).not.toContain("postmarked");
+    expect(guide.mail!.steps(ctx).join(" ")).toContain("postmarked by 12-15-2026");
+  });
 });
 
 describe("formatting", () => {

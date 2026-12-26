@@ -73,17 +73,17 @@ for (const name of capNames) {
 // skipped.
 const scopeSrc = readFileSync(join(ROOT, AUTH_DIR, "scopes.ts"), "utf8");
 const scopeKeys = [...scopeSrc.matchAll(/^\s{2}"?([\w.]+)"?:\s*\{\s*label/gm)].map((m) => m[1]);
-// Thirty-three leaves is the documented shape (see scopes.ts's own header comment,
-// and roleGrants.test.ts's "grants admin on all 34 scopes" assertion) — if
+// Thirty-five leaves is the documented shape (see scopes.ts's own header comment,
+// and roleGrants.test.ts's "grants admin on all 35 scopes" assertion) — if
 // this count drifts, the extraction regex silently under- or over-matched
 // and every downstream check in this rule is unreliable.
 //
 // This is a canary for the regex, not a cap on the scope count: adding a scope
 // SHOULD trip it once, and the fix is to update all three references together.
-// Last moved 33 -> 34 when the external partner portal registered partner.portal.
-if (scopeKeys.length !== 34) {
+// Last moved 34 -> 35 when the general manager's tax review registered org.tax_signoff.
+if (scopeKeys.length !== 35) {
   problems.push(
-    `scripts/check-permissions.mjs rule 4 — expected to find 34 scopes in lib/auth/scopes.ts, found ${scopeKeys.length}; ` +
+    `scripts/check-permissions.mjs rule 4 — expected to find 35 scopes in lib/auth/scopes.ts, found ${scopeKeys.length}; ` +
       `the extraction regex is out of sync with scopes.ts's shape`,
   );
 }

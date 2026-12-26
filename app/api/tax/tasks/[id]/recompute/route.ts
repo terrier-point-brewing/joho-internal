@@ -16,6 +16,7 @@ import { getSchedule } from "@/lib/tax/schedules";
 import { getProfile } from "@/lib/tax/profiles";
 import { getParty } from "@/lib/tax/registry";
 import { buildRateMap, listTaxRates } from "@/lib/tax/rates";
+import { isLocked, LOCKED_MESSAGE } from "@/lib/tax/managerReview";
 import type { ComputeContext } from "@/lib/tax/types";
 // Side-effect import: registers every party template before getParty() runs.
 import "@/lib/tax/parties";
@@ -34,6 +35,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     // Recomputing a filed return would overwrite the record of what was sent.
     if (task.status !== "open") {
       return NextResponse.json({ error: "This filing is already recorded as filed, so its figures can't be refreshed." }, { status: 409 });
+    }
+
+    if (isLocked(task)) {
+      return NextResponse.json({ error: LOCKED_MESSAGE }, { status: 409 });
     }
 
     const schedule = await getSchedule(sb, task.schedule_id);

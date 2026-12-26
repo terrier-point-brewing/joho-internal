@@ -7,10 +7,12 @@
  * different task can't be read or deleted through this route.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { requirePermission, CAP } from "@/lib/auth";
+import { requireAnyPermission, requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { apiError } from "@/lib/utils/api";
-import { signedUrlForFile, deleteTaskFile } from "@/lib/tax/files";
+import { signedUrlForFile, deleteTaskFile, listTaskFiles } from "@/lib/tax/files";
+import { LOCKED_MESSAGE } from "@/lib/tax/managerReview";
+import { getTask } from "@/lib/tax/tasks";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +20,7 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string; fileId: string }> }
 ) {
-  try { await requirePermission(CAP.taxRead); } catch (res) { return res as Response; }
+  try { await requireAnyPermission(CAP.taxRead, CAP.taxSignoffRead); } catch (res) { return res as Response; }
 
   const { id, fileId } = await params;
   try {
@@ -39,6 +41,16 @@ export async function DELETE(
   const { id, fileId } = await params;
   try {
     const sb = createSupabaseAdminClient();
+    // What the general manager was sent stays as they saw it. Files added
+    // since (the payment proof) can still be swapped.
+    const task = await getTask(sb, id);
+    const sentAt = task?.gm_approval_requested_at;
+    if (sentAt) {
+      const file = (await listTaskFiles(sb, id)).find((f) => f.id === fileId);
+      if (file && Date.parse(file.uploaded_at) <= Date.parse(sentAt)) {
+        return NextResponse.json({ error: LOCKED_MESSAGE }, { status: 409 });
+      }
+    }
     await deleteTaskFile(sb, id, fileId);
     return NextResponse.json({ ok: true });
   } catch (err) {

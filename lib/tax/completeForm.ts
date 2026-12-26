@@ -4,6 +4,7 @@
  * refuses). Pure and React-free so the two can never drift: a button the
  * screen enables is a request the server accepts.
  */
+import type { FilingGuide } from "./filingGuide";
 
 export interface CompleteFormState {
   confirmationNumber: string;
@@ -27,6 +28,8 @@ export interface CompletionInput {
 export interface CompletionFacts {
   /** False when an already-completed filing is being corrected. */
   isOpen: boolean;
+  /** The general manager approved it for submission. */
+  approved: boolean;
   /** The worksheet has been computed at least once. */
   computed: boolean;
   warningCount: number;
@@ -36,6 +39,20 @@ export interface CompletionFacts {
   today: string;
   /** What the proof is called for this filing, e.g. "confirmation number". */
   referenceLabel: string;
+  filesAttached: number;
+  /** See `filesNeeded`. */
+  filesNeeded: number;
+  /** The paper return goes by post, from the files attached here. */
+  byMail: boolean;
+}
+
+/**
+ * How many files the general manager's report cannot do without: the proof of
+ * filing, or — when the return goes by post — every form they have to print,
+ * plus the proof of payment if anything was paid.
+ */
+export function filesNeeded(guide: FilingGuide | undefined, amountDueCents: number | null): number {
+  return guide?.mail ? guide.mail.enclose.length + (amountDueCents === 0 ? 0 : 1) : 1;
 }
 
 /** Things people type to get past a required box. None of them is proof of filing. */
@@ -81,6 +98,9 @@ export function toCompletionInput(form: CompleteFormState, warningsAcknowledged:
 export function completionProblems(input: CompletionInput, facts: CompletionFacts): string[] {
   const problems: string[] = [];
 
+  if (facts.isOpen && !facts.approved) {
+    problems.push("The general manager hasn't approved this return yet.");
+  }
   if (facts.isOpen && !facts.computed) {
     problems.push("The figures haven't been worked out yet. Use Refresh figures in step 1.");
   }
@@ -103,9 +123,17 @@ export function completionProblems(input: CompletionInput, facts: CompletionFact
 
   const date = (input.submitted_on ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00Z`))) {
-    problems.push("Enter the date it was filed.");
+    problems.push(facts.byMail ? "Enter the date it was paid." : "Enter the date it was filed.");
   } else if (date > facts.today) {
-    problems.push("The filing date can't be in the future.");
+    problems.push("The date can't be in the future.");
+  }
+
+  if (facts.isOpen && facts.filesAttached < facts.filesNeeded) {
+    problems.push(
+      facts.byMail
+        ? "Attach the payment confirmation, next to the finished forms."
+        : "Attach the confirmation page or receipt. The general manager reviews it.",
+    );
   }
 
   if (

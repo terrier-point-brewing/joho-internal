@@ -77,8 +77,8 @@ export const ncDorSalesUseGuide: FilingGuide = {
   method: "online",
   portalName: "NC DOR e-Services",
   fileSteps: (ctx) => [
-    `Open the portal and start a Sales and Use Tax return (Form E-500) for ${monthYear(ctx.periodEnd)}.`,
-    "When it asks who is filing, use the account number below.",
+    `Open the portal, sign in with the general manager's login, and start a Sales and Use Tax return (Form E-500) for ${monthYear(ctx.periodEnd)}.`,
+    "When it asks who is filing, use the account number below. The return is in the general manager's name, not yours.",
     "Type each figure below into the box with the same line number. Leave every other box empty.",
     "Before you submit, the portal's Total Due must match Line 21 below. If it doesn't, stop and tell an admin.",
   ],
@@ -88,7 +88,7 @@ export const ncDorSalesUseGuide: FilingGuide = {
     steps: (amount) => [
       `Pay ${amount} on the portal's payment page, straight after the return.`,
       "Choose bank draft and enter the bank details below. A card adds a fee.",
-      "Keep the confirmation page open — step 4 needs its confirmation number. Save it as a PDF.",
+      "Keep the confirmation page open — step 5 needs its confirmation number. Save it as a PDF.",
     ],
     needsBankAccount: true,
   },

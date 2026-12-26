@@ -9,6 +9,7 @@ import SearchInput from "@/app/components/ui/SearchInput";
 import FilterChips from "@/app/components/ui/FilterChips";
 import { useTableControls } from "@/app/components/ui/useTableControls";
 import type { Tone } from "@/app/components/ui/tone";
+import { reviewState, type ReviewState } from "@/lib/tax/managerReview";
 import { taskDueStatus, type TaskUrgency } from "@/lib/tax/taskDueStatus";
 import { todayLocalDate } from "@/lib/utils/datetime";
 import type { ControlsConfig } from "@/lib/table/types";
@@ -25,7 +26,8 @@ interface TaskListProps {
 
 const URGENCY_RANK: Record<TaskUrgency, number> = { overdue: 0, "due-soon": 1, open: 2 };
 const URGENCY_TONE: Record<TaskUrgency, Tone> = { overdue: "danger", "due-soon": "info", open: "neutral" };
-const URGENCY_LABEL: Record<TaskUrgency, string> = { overdue: "Overdue", "due-soon": "Due soon", open: "Ready to file" };
+const URGENCY_LABEL: Record<TaskUrgency, string> = { overdue: "Overdue", "due-soon": "Due soon", open: "To do" };
+const STAGE_LABEL: Partial<Record<ReviewState, string>> = { approval: "Waiting for approval", approved: "Approved" };
 
 /** Date-only (YYYY-MM-DD) strings anchored at UTC noon so no host timezone shifts the calendar day. */
 function formatIsoDate(iso: string): string {
@@ -99,6 +101,7 @@ export default function TaskList({ tasks, schedules, parties, status }: TaskList
                   label={partyLabel.get(task.filing_key) ?? task.filing_key}
                   tone={URGENCY_TONE[urgency]}
                   statusLabel={URGENCY_LABEL[urgency]}
+                  stage={STAGE_LABEL[reviewState(task)]}
                 />
               ))}
             </ul>
@@ -116,8 +119,10 @@ export default function TaskList({ tasks, schedules, parties, status }: TaskList
                 key={task.id}
                 task={task}
                 label={partyLabel.get(task.filing_key) ?? task.filing_key}
-                tone={task.status === "completed" ? "success" : "neutral"}
-                statusLabel={task.status === "completed" ? "Filed" : "Skipped"}
+                tone={task.status !== "completed" ? "neutral" : reviewState(task) === "report" ? "info" : "success"}
+                statusLabel={
+                  task.status !== "completed" ? "Skipped" : reviewState(task) === "report" ? "With general manager" : "Filed"
+                }
               />
             ))}
           </ul>
@@ -132,11 +137,14 @@ function TaskRow({
   label,
   tone,
   statusLabel,
+  stage,
 }: {
   task: TaxTask;
   label: string;
   tone: Tone;
   statusLabel: string;
+  /** Where an open return stands with the general manager. */
+  stage?: string;
 }) {
   return (
     <li>
@@ -150,6 +158,7 @@ function TaskRow({
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <span className="text-xs text-secondary tabular-nums">Due {formatIsoDate(task.due_date)}</span>
+          {stage && <Badge tone="neutral">{stage}</Badge>}
           <Badge tone={tone}>{statusLabel}</Badge>
         </div>
       </Link>

@@ -19,9 +19,10 @@
  * step 1: it is the working, not the instructions.
  *
  * Once `task.status === "completed"` everything is a read-only record: no
- * autosave, no recompute (the API refuses both as well), and step 4 shows
+ * autosave, no recompute (the API refuses both as well), and step 5 shows
  * what was recorded.
  */
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import FinanceNav from "../../FinanceNav";
@@ -37,8 +38,10 @@ import { todayLocalDate } from "@/lib/utils/datetime";
 import type { TaxTask, WorksheetData } from "@/lib/tax/types";
 import type { GuideContext } from "@/lib/tax/filingGuide";
 import { getFilingGuide } from "@/lib/tax/guides";
+import { isLocked, returnDate, reviewPath, reviewState } from "@/lib/tax/managerReview";
 import { useTaxPartiesQuery } from "../hooks/useTaxData";
 import { getWorksheetModule } from "../parties/registry";
+import ApprovalPanel from "./ApprovalPanel";
 import CompletePanel from "./CompletePanel";
 import EntryList from "./EntryList";
 import FilingStep, { HowTo, type FilingStepStatus } from "./FilingStep";
@@ -94,6 +97,10 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   // autosave PATCH, no recompute POST, no editable manual fields.
   const isCompleted = task?.status === "completed";
 
+  // The same goes for one the general manager has, or has approved: what they
+  // approve is what gets filed. Taking it back unlocks it.
+  const locked = !!task && isLocked(task);
+
   const identity = useFilingIdentity(task, party);
 
   const [worksheet, setWorksheet] = useState<WorksheetData>({ fields: {} });
@@ -118,7 +125,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [recomputing, setRecomputing] = useState(false);
   const [recomputeError, setRecomputeError] = useState<string | null>(null);
-  // A manual edit that has not reached the server yet. Step 4 waits on it: the
+  // A manual edit that has not reached the server yet. Step 5 waits on it: the
   // completion route checks the payment against the SAVED figures.
   const [pendingSave, setPendingSave] = useState(false);
   // "I have dealt with the warnings" — reset whenever the figures are
@@ -189,7 +196,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   }
 
   function handleFieldsChange(nextFields: Record<string, number | string | null>) {
-    if (isCompleted) return;
+    if (locked) return;
     setWorksheet((cur) => {
       const next: WorksheetData = { ...cur, fields: nextFields };
       scheduleAutosave(next);
@@ -198,7 +205,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   }
 
   async function handleRecompute() {
-    if (isCompleted) return;
+    if (locked) return;
     setRecomputing(true);
     setRecomputeError(null);
     try {
@@ -227,7 +234,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   // being told; refreshing on open removes both traps. Once per mount — the
   // Refresh button covers the rest. Manual entries survive (the party's
   // `mergeWorksheet` keeps them).
-  const taskIsOpen = task?.status === "open";
+  const taskIsOpen = !!task && !locked;
   useEffect(() => {
     if (!taskIsOpen || autoRefreshedRef.current) return;
     autoRefreshedRef.current = true;
@@ -284,11 +291,11 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
     dueDate: task.due_date,
     // On a filed return "today" is the day it was filed, so the record shows
     // the date that went on the form rather than the day someone looks at it.
-    today: isCompleted ? (task.submitted_on ?? today) : today,
+    today: returnDate(task, guide, today),
     identity: identity.values,
   };
 
-  const figuresSound = computed && !recomputing && !recomputeError && (warnings.length === 0 || warningsAcked);
+  const figuresSound = computed && !recomputing && !recomputeError && (warnings.length === 0 || warningsAcked || locked);
   const step1Status: FilingStepStatus = isCompleted
     ? "done"
     : recomputing
@@ -296,15 +303,97 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
       : figuresSound
         ? "done"
         : "attention";
-  const laterStatus: FilingStepStatus = isCompleted ? "done" : figuresSound ? "todo" : "locked";
 
   const daysLeft = daysBetween(today, task.due_date);
   // On a postal filing the saved link is where the PAYMENT is made — the
-  // return itself has no portal — so it belongs to step 3, not step 2.
+  // return itself has no portal — so it belongs to the Pay step, not step 2.
+  // Posting is not a step here at all: the general manager does it.
+  const byMail = guide?.method === "mail";
+  const review = reviewState(task);
+  // Submitting and paying wait for the approval; everything before it, for step 1.
+  const prepareStatus: FilingStepStatus = locked ? "done" : figuresSound ? "todo" : "locked";
+  const approvalStatus: FilingStepStatus = isCompleted || review === "approved" ? "done" : figuresSound ? "todo" : "locked";
+  const submitStatus: FilingStepStatus = isCompleted ? "done" : review === "approved" ? "todo" : "locked";
+  const NEEDS_APPROVAL = "Needs the general manager\u2019s approval";
   const filePortalUrl = guide?.method === "online" ? party?.filingUrl : null;
   const payPortal = guide?.pay.portal
     ? { name: guide.pay.portal.name, url: party?.filingUrl || guide.pay.portal.url }
     : null;
+
+  // Step 2 for a paper return, step 3 for an online one.
+  const editable = byMail ? !locked : !isCompleted;
+  const fileStep = (n: number, title: string, status: FilingStepStatus) => (
+    <FilingStep n={n} title={title} status={status} lockedLabel={byMail ? undefined : NEEDS_APPROVAL}>
+      {!guide ? (
+        <Banner tone="danger">No filing steps are set up for this filing. Tell an admin before going further.</Banner>
+      ) : (
+        <>
+          {editable && <HowTo steps={guide.fileSteps(ctx)} />}
+
+          {editable && guide.method === "online" && (
+            filePortalUrl ? (
+              <div>
+                <a href={filePortalUrl} target="_blank" rel="noopener noreferrer" className="btn-primary inline-block">
+                  Open {guide.portalName} ↗
+                </a>
+              </div>
+            ) : (
+              <Banner tone="info">
+                No link is saved for {guide.portalName}. An admin can add it under Settings → Tax Filing.
+              </Banner>
+            )
+          )}
+
+          {editable && guide.method === "mail" && (
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Forms to download</p>
+              <FileUploader
+                apiBase={`/api/tax/parties/${task.filing_key}/form-files`}
+                queryKey={queryKeys.tax.formFiles(task.filing_key)}
+                emptyText="No forms are saved. An admin can upload them under Settings → Tax Filing."
+                readOnly
+              />
+            </div>
+          )}
+
+          {editable && identity.registrations.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">
+                {guide.method === "mail" ? "Account numbers on the forms" : "You'll need these to sign in"}
+              </p>
+              <IdentityRows rows={identity.registrations} />
+            </div>
+          )}
+
+          <EntryList groups={guide.entryGroups(worksheet.fields, ctx)} />
+
+          {byMail && (
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Finished forms</p>
+              <FileUploader
+                apiBase={`/api/tax/tasks/${taskId}/files`}
+                queryKey={queryKeys.tax.taskFiles(taskId)}
+                labelPlaceholder="e.g. Finished B-C-710"
+                readOnly={locked}
+              />
+            </div>
+          )}
+
+          {editable && (identity.business.length > 0 || identity.representative.length > 0) && (
+            <details className="border-t border-line/60 pt-3">
+              <summary className="text-xs font-medium text-secondary cursor-pointer select-none">
+                Business and contact details, if you are asked for them
+              </summary>
+              <div className="mt-3 flex flex-col gap-3">
+                <IdentityRows rows={identity.business} />
+                <IdentityRows rows={identity.representative} />
+              </div>
+            </details>
+          )}
+        </>
+      )}
+    </FilingStep>
+  );
 
   return (
     <main className="px-4 sm:px-6">
@@ -320,8 +409,14 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
       <div className="mt-4 pb-4 sm:pb-8 flex flex-col gap-4 max-w-5xl">
         {isCompleted ? (
           <Banner tone="success">
-            Filed{task.submitted_on ? ` ${fmtDateLong(task.submitted_on)}` : ""}. Nothing more to do — this page is the
-            record of what was sent.
+            {byMail ? "Prepared and paid" : "Filed"}
+            {task.submitted_on ? ` ${fmtDateLong(task.submitted_on)}` : ""}.{" "}
+            {review === "report"
+              ? `Your part is done. The general manager still has to ${byMail ? "review and post it" : "review it"}.`
+              : review === "done"
+                ? `The general manager signed it off${task.mailed_on ? ` and posted it ${fmtDateLong(task.mailed_on)}` : ""}.`
+                : "Nothing more to do — this page is the record of what was sent."}{" "}
+            {review !== "none" && <Link href={reviewPath(task.id)} className="underline">See their report</Link>}
           </Banner>
         ) : (
           <div className="flex items-center gap-2 flex-wrap">
@@ -332,7 +427,10 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                   ? "Due today"
                   : `Due in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
             </Badge>
-            <p className="text-sm text-secondary">Work down the four steps. The last one marks this filing done.</p>
+            <p className="text-sm text-secondary">
+              You are doing this on the general manager&rsquo;s behalf. Work down the five steps: they approve it before
+              anything is submitted, and get a final report after.
+            </p>
           </div>
         )}
 
@@ -350,7 +448,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                     : "Not worked out yet."}
               </p>
             </div>
-            {!isCompleted && (
+            {!locked && (
               <button className="btn-secondary" onClick={handleRecompute} disabled={recomputing}>
                 {recomputing ? "Refreshing…" : "Refresh figures"}
               </button>
@@ -374,7 +472,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                   <li key={i}>{w}</li>
                 ))}
               </ul>
-              {!isCompleted && (
+              {!locked && (
                 <label className="flex items-start gap-2 mt-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -398,7 +496,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                 : "See how this was worked out, or add something unusual (penalty, credit, adjustment)"}
             </summary>
             <div className="mt-3">
-              {!isCompleted && (
+              {!locked && (
                 <div className="mb-2">
                   <SaveStatus state={saveState} />
                 </div>
@@ -408,7 +506,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                   fields={worksheet.fields}
                   computedAt={computedAt}
                   onFieldsChange={handleFieldsChange}
-                  readOnly={isCompleted}
+                  readOnly={locked}
                 />
               ) : (
                 <p className="text-sm text-faint">No worksheet is set up for &ldquo;{task.filing_key}&rdquo;.</p>
@@ -417,94 +515,24 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
           </details>
         </FilingStep>
 
-        {/* ── 2. File it ───────────────────────────────────────────────── */}
-        <FilingStep n={2} title={guide?.method === "mail" ? "Fill in the forms and post them" : "File it"} status={laterStatus}>
-          {!guide ? (
-            <Banner tone="danger">No filing steps are set up for this filing. Tell an admin before going further.</Banner>
-          ) : (
-            <>
-              {!isCompleted && <HowTo steps={guide.fileSteps(ctx)} />}
+        {/* Paper is filled in before the approval, a portal after it. */}
+        {byMail && fileStep(2, "Prepare the forms", prepareStatus)}
 
-              {!isCompleted && guide.method === "online" && (
-                filePortalUrl ? (
-                  <div>
-                    <a href={filePortalUrl} target="_blank" rel="noopener noreferrer" className="btn-primary inline-block">
-                      Open {guide.portalName} ↗
-                    </a>
-                  </div>
-                ) : (
-                  <Banner tone="info">
-                    No link is saved for {guide.portalName}. An admin can add it under Settings → Tax Filing.
-                  </Banner>
-                )
-              )}
-
-              {!isCompleted && guide.method === "mail" && (
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Forms to download</p>
-                  <FileUploader
-                    apiBase={`/api/tax/parties/${task.filing_key}/form-files`}
-                    queryKey={queryKeys.tax.formFiles(task.filing_key)}
-                    emptyText="No forms are saved. An admin can upload them under Settings → Tax Filing."
-                    readOnly
-                  />
-                </div>
-              )}
-
-              {!isCompleted && identity.registrations.length > 0 && (
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">
-                    {guide.method === "mail" ? "Account numbers on the forms" : "You'll need these to sign in"}
-                  </p>
-                  <IdentityRows rows={identity.registrations} />
-                </div>
-              )}
-
-              <EntryList groups={guide.entryGroups(worksheet.fields, ctx)} />
-
-              {guide.mail && !isCompleted && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">In the envelope</p>
-                    <ul className="list-disc pl-5 text-sm text-body space-y-0.5">
-                      {guide.mail.enclose.map((item) => (
-                        <li key={item}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Post to</p>
-                    <address className="not-italic text-sm text-strong">
-                      {guide.mail.addressLines.map((line) => (
-                        <span key={line} className="block">
-                          {line}
-                        </span>
-                      ))}
-                    </address>
-                    <div className="mt-1">
-                      <CopyButton text={guide.mail.addressLines.join("\n")} />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {!isCompleted && (identity.business.length > 0 || identity.representative.length > 0) && (
-                <details className="border-t border-line/60 pt-3">
-                  <summary className="text-xs font-medium text-secondary cursor-pointer select-none">
-                    Business and contact details, if you are asked for them
-                  </summary>
-                  <div className="mt-3 flex flex-col gap-3">
-                    <IdentityRows rows={identity.business} />
-                    <IdentityRows rows={identity.representative} />
-                  </div>
-                </details>
-              )}
-            </>
-          )}
+        <FilingStep n={byMail ? 3 : 2} title="Get the general manager's approval" status={approvalStatus}>
+          <ApprovalPanel
+            task={task}
+            guide={guide}
+            computed={computed}
+            warningCount={warnings.length}
+            warningsAcknowledged={warningsAcked}
+            savingFigures={pendingSave}
+          />
         </FilingStep>
 
-        {/* ── 3. Pay ───────────────────────────────────────────────────── */}
-        <FilingStep n={3} title="Pay" status={laterStatus}>
+        {!byMail && fileStep(3, "File it", submitStatus)}
+
+        {/* ── 4. Pay ───────────────────────────────────────────────────── */}
+        <FilingStep n={4} title={byMail ? "Pay online" : "Pay"} status={submitStatus} lockedLabel={NEEDS_APPROVAL}>
           {isCompleted ? (
             <p className="text-sm text-body">
               Paid {task.amount_paid_cents != null ? fmtCents(task.amount_paid_cents) : "—"}
@@ -512,7 +540,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
             </p>
           ) : amountDueCents === 0 ? (
             <p className="text-sm text-body">
-              Nothing to pay this period. The return still has to be filed — carry on to step 4 once it is.
+              Nothing to pay this period. The return still has to be filed — carry on to step 5{byMail ? "" : " once it is"}.
             </p>
           ) : (
             guide && (
@@ -543,8 +571,8 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
           )}
         </FilingStep>
 
-        {/* ── 4. Record it ─────────────────────────────────────────────── */}
-        <FilingStep n={4} title="Record it" status={laterStatus}>
+        {/* ── 5. Record it and hand over ───────────────────────────────────────── */}
+        <FilingStep n={5} title="Record it and send the final report" status={submitStatus} lockedLabel={NEEDS_APPROVAL}>
           <div id="complete-panel">
             <CompletePanel
               taskId={taskId}
@@ -553,7 +581,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
               amountDueCents={amountDueCents}
               computed={computed}
               warningCount={warnings.length}
-              warningsAcknowledged={warningsAcked}
+              warningsAcknowledged={warningsAcked || locked}
               savingFigures={pendingSave}
             />
           </div>
