@@ -8,8 +8,9 @@
  */
 import { getRampTransactions, getRampBills, getRampTransfers, getRampStatements, getRampReimbursements, normalizeCounterparty, billInWindow } from "@/lib/ramp";
 import { rampTxnToExpenseRecord, rampBillToExpenseRecords, rampReimbursementToExpenseRecord, syncExpenseRecords, refreshBillSettlement } from "./rampExpenses";
-import { partitionBankLines, syncBankLedger, buildBillTotals, selectPrunableExpenseIds, setAsideReason, type PruneCandidate, type FlowType } from "./bankLedger";
+import { partitionBankLines, syncBankLedger, buildBillTotals, selectPrunableExpenseIds, setAsideReason, linkedOwnAccounts, type PruneCandidate, type FlowType } from "./bankLedger";
 import { readRampBankFeed } from "./rampBankFeed";
+import { setAsideArchivedBills, type ArchivedBillsResult } from "./rampArchivedBills";
 import { classifyTransfers, transferToLedgerRecord } from "./transferLedger";
 import { matchAllPendingPeriods } from "./payrollMatching";
 import { syncRampGlAccounts } from "./rampGlAccounts";
@@ -51,7 +52,16 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     console.warn("[rampSync] bank lines held back as copies of stored ones", { ids: feed.held.map((l) => l.id) });
   }
   const bankLines = feed.ok ? feed.lines : [];
-  const ownAccounts = new Set((feed.ok ? feed.accounts : []).map((a) => normalizeCounterparty(a.name)));
+  // Stored deposits as well as this window's: a transfer out can be the only
+  // line in a two-day window.
+  const { data: deposits, error: depositErr } = await supabase
+    .from("bank_ledger").select("description, source_account_name")
+    .eq("source", "ramp").eq("description", "Deposit");
+  if (depositErr) throw new Error(`Load wallet deposits failed: ${depositErr.message}`);
+  const ownAccounts = new Set([
+    ...(feed.ok ? feed.accounts : []).map((a) => normalizeCounterparty(a.name)),
+    ...linkedOwnAccounts([...(deposits ?? []), ...bankLines]),
+  ]);
 
   const cutoff = new Date();
   cutoff.setUTCDate(cutoff.getUTCDate() - BILL_MATCH_LOOKBACK_DAYS);
@@ -59,6 +69,9 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     .from("expenses")
     .select("source_transaction_id, amount_cents, merchant_name")
     .eq("source", "ramp").eq("ramp_object", "bill")
+    // A bill set aside is not the expense, so a payment matched to it would
+    // leave the cost recorded nowhere.
+    .is("excluded_at", null)
     .gte("accounting_date", cutoff.toISOString().slice(0, 10));
   if (histBillErr) throw new Error(`Load bill totals failed: ${histBillErr.message}`);
   const billTotals = buildBillTotals([...(histBillRows ?? []), ...bills.flatMap(rampBillToExpenseRecords)]);
@@ -120,6 +133,14 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     billsSettled = { refreshed: 0, error: err instanceof Error ? err.message : String(err) };
   }
 
+  // After the refresh, so a bill Ramp now lists as paid is never looked up.
+  let billsArchived: ArchivedBillsResult;
+  try {
+    billsArchived = await setAsideArchivedBills(supabase, allBills.map((b) => b.id));
+  } catch (err) {
+    billsArchived = { setAside: [], inClosedMonth: [], errors: [err instanceof Error ? err.message : String(err)] };
+  }
+
   // Ramp's category list, so a category can be looked up by account number
   // when a row is coded from here. Best-effort like the three above, and last:
   // nothing in this sync reads it, so it must never cost a day of movements.
@@ -146,7 +167,7 @@ export async function syncAllRamp(supabase: ReturnType<typeof createSupabaseAdmi
     /** Why no bank lines came in, or null. Read back from cron_runs by the ramp-import alert. */
     bankFeedError: feed.ok ? null : feed.error,
     bankLinesHeld: feed.ok ? feed.held.length : 0,
-    bank, pruned, payrollMatched, billsSettled, glAccounts, autoCoded,
+    bank, pruned, payrollMatched, billsSettled, billsArchived, glAccounts, autoCoded,
   };
 }
 

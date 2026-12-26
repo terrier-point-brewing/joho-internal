@@ -10,6 +10,7 @@ vi.mock("@/lib/ramp", async (orig) => ({
 vi.mock("./rampBankFeed", () => ({ readRampBankFeed: m.feed }));
 vi.mock("./rampExpenses", async (orig) => ({ ...(await orig<object>()), syncExpenseRecords: m.syncExpenses, refreshBillSettlement: m.refresh }));
 vi.mock("./bankLedger", async (orig) => ({ ...(await orig<object>()), syncBankLedger: m.syncLedger }));
+vi.mock("./rampArchivedBills", () => ({ setAsideArchivedBills: async () => ({ setAside: [], inClosedMonth: [], errors: [] }) }));
 vi.mock("./payrollMatching", () => ({ matchAllPendingPeriods: async () => ({ periodsMatched: 0, charges: 0, errors: [] }) }));
 vi.mock("./rampGlAccounts", () => ({ syncRampGlAccounts: async () => ({ synced: 0 }) }));
 vi.mock("./spendReview", () => ({ codeTrustedSuggestions: async () => ({ coded: 0, failed: [] }) }));
@@ -17,7 +18,7 @@ vi.mock("./spendReview", () => ({ codeTrustedSuggestions: async () => ({ coded: 
 import { syncAllRamp } from "./rampSync";
 
 const chain: Record<string, unknown> = { then: (ok: (v: unknown) => void) => ok({ data: [], error: null }) };
-for (const k of ["select", "eq", "gte", "in"]) chain[k] = () => chain;
+for (const k of ["select", "eq", "gte", "in", "is"]) chain[k] = () => chain;
 const db = { from: () => chain } as unknown as Parameters<typeof syncAllRamp>[0];
 
 const bill = {

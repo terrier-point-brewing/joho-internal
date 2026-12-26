@@ -177,6 +177,21 @@ export function affectsPlForFlowType(flowType: FlowType): boolean {
   return flowAffectsPl(flowType);
 }
 
+/** How Ramp writes a linked bank account, e.g. "TPB OPERATING FUNDS (···· 4077)". A payee is never written this way. */
+const LINKED_ACCOUNT = /\(·+\s*\d{4}\)\s*$/;
+
+/**
+ * The business's own accounts outside Ramp: linked accounts that have funded
+ * the wallet. Ramp's account list covers only its own accounts, so without this
+ * money sent back to Chase read as a payment to a vendor (2026-12-23,
+ * $10,187.86). Both tests are required: a vendor's refund is also a deposit.
+ */
+export function linkedOwnAccounts(lines: Pick<RampBankLine, "description" | "source_account_name">[]): string[] {
+  return lines
+    .filter((l) => l.description.trim() === "Deposit" && LINKED_ACCOUNT.test(l.source_account_name ?? ""))
+    .map((l) => normalizeCounterparty(l.source_account_name));
+}
+
 export function classifyBankLine(line: RampBankLine, ownAccounts: Set<string>, billTotals: BillTotals = new Map()): BankClassification {
   const desc    = line.description.trim();
   const destKey = normalizeCounterparty(line.destination_account_name);
@@ -226,6 +241,10 @@ export function classifyBankLine(line: RampBankLine, ownAccounts: Set<string>, b
     // feed — they are ingested authoritatively from /transfers (see transferLedger).
     return make("operating_expense", "outflow", dest);
   }
+
+  // Between two of our own accounts, whatever Ramp calls it: the investment
+  // account's movements arrive as "WITHDRAWAL" and "DEPOSIT", in capitals.
+  if (destOwn && ownAccounts.has(srcKey)) return make("internal_transfer", "outflow", line.destination_account_name ?? "");
 
   // Unknown description — surface for manual review, never auto-book.
   return make("unclassified", srcKey && !ownAccounts.has(srcKey) ? "inflow" : "outflow", line.destination_account_name ?? line.source_account_name ?? "");

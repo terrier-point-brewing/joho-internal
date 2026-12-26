@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyBankLine, partitionBankLines, buildBillTotals, selectPrunableExpenseIds, setAsideReason } from "./bankLedger";
+import { classifyBankLine, partitionBankLines, buildBillTotals, linkedOwnAccounts, selectPrunableExpenseIds, setAsideReason } from "./bankLedger";
 import { normalizeCounterparty, type RampBankLine } from "@/lib/ramp";
 
 const OWN = new Set(["operating account", "investment account"].map(normalizeCounterparty));
@@ -50,6 +50,25 @@ describe("classifyBankLine", () => {
   it("a Withdrawal with no counterparty is unclassified (never silently an expense)", () => {
     const c = classifyBankLine(line({ destination_account_name: null }), OWN);
     expect(c).toMatchObject({ flow_type: "unclassified", is_expense: false, affects_pl: false, direction: "outflow" });
+  });
+
+  it.each(["WITHDRAWAL", "DEPOSIT"])("%s between two own accounts is an internal transfer", (description) => {
+    const c = classifyBankLine(line({ description, source_account_name: "Investment Account", destination_account_name: "Operating Account" }), OWN);
+    expect(c).toMatchObject({ flow_type: "internal_transfer", is_expense: false, affects_pl: false, direction: "outflow" });
+  });
+
+  it("money sent back to the linked bank account that funds the wallet is a transfer, not an expense", () => {
+    const chase = "TPB OPERATING FUNDS (···· 4077)";
+    const own = new Set([...OWN, ...linkedOwnAccounts([line({ description: "Deposit", source_account_name: chase })])]);
+    expect(classifyBankLine(line({ destination_account_name: chase }), own)).toMatchObject({ flow_type: "internal_transfer", is_expense: false });
+  });
+
+  it("a vendor's refund deposit does not make the vendor an own account", () => {
+    expect(linkedOwnAccounts([
+      line({ description: "Deposit", source_account_name: "ERIE INS GROUP" }),
+      line({ description: "Deposit", source_account_name: null }),
+      line({ description: "Withdrawal", source_account_name: "OTHER (···· 1234)" }),
+    ])).toEqual([]);
   });
 
   it("an unknown description is unclassified", () => {

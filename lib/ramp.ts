@@ -1007,6 +1007,24 @@ export function billLinesForUpdate(rawLines: any[]): { lines: RampBillLineInput[
   return { lines };
 }
 
+/**
+ * Whether a bill missing from the list was archived. "gone" means Ramp said so,
+ * by an archive date or by not knowing the id; any other failure throws, so an
+ * outage is never read as an answer.
+ */
+export async function getRampBillStanding(billId: string): Promise<"live" | "gone"> {
+  const token = await getRampToken();
+  const res = await fetch(`${RAMP_BASE}/bills/${encodeURIComponent(billId)}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  if (res.status === 404) return "gone";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const data: any = await res.json().catch(() => null);
+  if (!res.ok || data?.error_v2) throw new Error(`Ramp bill: ${data?.error_v2?.message ?? `HTTP ${res.status}`}`);
+  if (data?.id !== billId) throw new Error("Ramp bill: unexpected response");
+  return data.archived_at || data.status_summary === "ARCHIVED" ? "gone" : "live";
+}
+
 /** Read one bill fresh, in the shape an edit needs. Never from the stored copy: the lines must be current. */
 export async function getRampBillForEdit(billId: string): Promise<RampBillForEdit> {
   const token = await getRampToken();
