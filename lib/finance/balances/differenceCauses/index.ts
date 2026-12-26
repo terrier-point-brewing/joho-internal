@@ -13,6 +13,8 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { saleCutoffUtc } from "@/lib/utils/datetime";
+import { GIFT_CARD_DISCOUNTS_KEY } from "@/lib/finance/giftCardCosts";
+import { PROCESSING_FEES_KEY } from "@/lib/finance/squareFees";
 import type { CauseDetector, CauseKind, CauseRecord } from "../differenceBreakdown";
 
 interface Row {
@@ -36,14 +38,42 @@ async function call(supabase: SupabaseClient, fn: string, args: Record<string, u
 
 const day = (v: unknown) => String(v ?? "").slice(0, 10);
 
-const squareOrders: Source = async (supabase, periodEnd) =>
+/**
+ * Which derived costs the books already carry. A gift card given away, and
+ * Square's fee on loading one, are causes only while no account is named for
+ * them (giftCardCosts.ts, squareFees.ts); once one is, the cost is booked and
+ * the database functions' rows for it describe something already settled.
+ */
+async function bookedCosts(supabase: SupabaseClient): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from("balance_sheet_account_sources")
+    .select("provider_key, config")
+    .in("provider_key", ["giftCardLiability", "squareStoredBalance"])
+    .eq("active", true);
+  if (error) throw new Error(error.message);
+  const booked = new Set<string>();
+  for (const row of (data ?? []) as { provider_key: string; config: Record<string, unknown> | null }[]) {
+    if (row.provider_key === "giftCardLiability" && row.config?.[GIFT_CARD_DISCOUNTS_KEY]) booked.add("gift_comp");
+    if (row.provider_key === "squareStoredBalance" && row.config?.[PROCESSING_FEES_KEY]) booked.add("gift_card_load_fee");
+  }
+  return booked;
+}
+
+/** Wraps a source so causes the books already carry are left out of it. */
+const lessBooked = (source: Source): Source => async (supabase, periodEnd) => {
+  const [rows, booked] = await Promise.all([source(supabase, periodEnd), bookedCosts(supabase)]);
+  return rows.filter((r) => !booked.has(r.cause));
+};
+
+const squareOrders: Source = lessBooked(async (supabase, periodEnd) =>
   (await call(supabase, "balancing_causes_square_orders", { p_end: exclusiveEnd(periodEnd) })).map((r) => ({
     id: `${r.order_id}:${r.cause}`,
     date: day(r.transaction_date),
     cause: String(r.cause),
     description: r.items ? String(r.items) : "Square order",
     cents: Number(r.cents),
-  }));
+  })),
+);
 
 const moneyOut: Source = async (supabase, periodEnd) =>
   (await call(supabase, "balancing_causes_money_out", { p_end: periodEnd })).map((r) => ({
@@ -56,14 +86,15 @@ const moneyOut: Source = async (supabase, periodEnd) =>
     cents: Number(r.cents),
   }));
 
-const squareTiming: Source = async (supabase, periodEnd) =>
+const squareTiming: Source = lessBooked(async (supabase, periodEnd) =>
   (await call(supabase, "balancing_causes_square_timing", { p_end: periodEnd })).map((r) => ({
     id: String(r.id),
     date: day(r.date),
     cause: String(r.cause),
     description: String(r.description ?? ""),
     cents: Number(r.cents),
-  }));
+  })),
+);
 
 /**
  * One read per source per breakdown, however many causes share it. Keyed on

@@ -25,6 +25,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { monthEnd } from "@/lib/finance/manualEntries";
+import { fetchGiftCardLoads, loadFeesByMonth } from "@/lib/finance/giftCardCosts";
 
 /** Config key on the squareStoredBalance source row. Declared by the method's setup field; read here by the same name. */
 export const PROCESSING_FEES_KEY = "processingFeesCoaId";
@@ -77,6 +78,11 @@ export async function fetchSquareFeeSeries(
   for (const r of rows) {
     const month = r.payment_date.slice(0, 7);
     feeCentsByMonth[month] = (feeCentsByMonth[month] ?? 0) + (r.fee_cents ?? 0);
+  }
+  // Square's fee on gift card loads is not a payment fee and never appears in
+  // that feed, but it comes out of the same balance (giftCardCosts.ts).
+  for (const [month, cents] of Object.entries(loadFeesByMonth(await fetchGiftCardLoads(supabase, last)))) {
+    feeCentsByMonth[month] = (feeCentsByMonth[month] ?? 0) + cents;
   }
   return { coaId, feeCentsByMonth };
 }

@@ -362,12 +362,80 @@ export function cardPaidOn(bill: RampBill, cardPostedOn: Map<string, string>): {
   return { payment_sent_on: (days as string[]).sort().at(-1) };
 }
 
+function needsManualPaidDay(bill: RampBill): boolean {
+  return bill.payment_method === "PAID_MANUALLY" && !bill.payment_sent_on && !!bill.paid_at;
+}
+
+/** How far a bank payment may sit from the day a bill was marked paid and still be taken as its payment. */
+const MANUAL_PAYMENT_WINDOW_DAYS = 15;
+
+/** A payment that left a bank account for a bill: negative cents, and the day it left. */
+export interface BillBankDebit {
+  amountCents: number;
+  date: string;
+}
+
+/**
+ * Money that left a bank account to pay a bill outside Ramp's own payment
+ * rails: wallet withdrawals set aside as the duplicate of a bill, and bank
+ * lines classed as a bill settlement. None read when no bill needs one.
+ */
+async function fetchBillBankDebits(supabase: AdminClient, bills: RampBill[]): Promise<BillBankDebit[]> {
+  if (!bills.some(needsManualPaidDay)) return [];
+  const [withdrawals, bankLines] = await Promise.all([
+    supabase
+      .from("expenses")
+      .select("amount_cents, accounting_date")
+      .eq("source", SOURCE)
+      .eq("ramp_object", "bank")
+      .not("excluded_at", "is", null),
+    supabase.from("bank_ledger").select("amount_cents, transaction_date").eq("flow_type", "bill_settlement"),
+  ]);
+  if (withdrawals.error) throw new Error(`Load bank payments for bills failed: ${withdrawals.error.message}`);
+  if (bankLines.error) throw new Error(`Load bank payments for bills failed: ${bankLines.error.message}`);
+  const debits: BillBankDebit[] = [];
+  for (const r of (withdrawals.data ?? []) as { amount_cents: number | null; accounting_date: string | null }[]) {
+    if (r.accounting_date && r.amount_cents) debits.push({ amountCents: r.amount_cents, date: r.accounting_date });
+  }
+  for (const r of (bankLines.data ?? []) as { amount_cents: number | null; transaction_date: string | null }[]) {
+    if (r.transaction_date && r.amount_cents) debits.push({ amountCents: r.amount_cents, date: r.transaction_date });
+  }
+  return debits;
+}
+
+const daysBetween = (a: string, b: string) =>
+  Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
+
+/**
+ * `payment_sent_on` for a bill somebody marked paid by hand: the day a bank
+ * payment of exactly the bill's total left the account.
+ *
+ * Ramp only knows when the bill was MARKED paid, and that cannot be edited
+ * afterwards. Dated from that, a bill whose money left on the 29th and was
+ * marked paid on the 1st is still in payables at the month end with its cash
+ * already gone, and the month is out of balance by the whole bill (R.H.
+ * Barringer: $146.32 at 30 September 2026).
+ *
+ * Empty -- leaving the bill dated from `paid_at`, as before -- unless a payment
+ * of the same amount sits within a fortnight of that day. The nearest wins.
+ */
+export function manualPaidOn(bill: RampBill, debits: BillBankDebit[]): { payment_sent_on?: string } {
+  if (!needsManualPaidDay(bill)) return {};
+  const markedPaid = (bill.paid_at as string).slice(0, 10);
+  const owed = -dollarsToCents(bill.amount);
+  const near = debits
+    .filter((d) => d.amountCents === owed && daysBetween(d.date, markedPaid) <= MANUAL_PAYMENT_WINDOW_DAYS)
+    .sort((a, b) => daysBetween(a.date, markedPaid) - daysBetween(b.date, markedPaid) || a.date.localeCompare(b.date));
+  return near.length > 0 ? { payment_sent_on: near[0].date } : {};
+}
+
 export async function refreshBillSettlement(
   supabase: AdminClient,
   bills: RampBill[],
 ): Promise<{ refreshed: number }> {
   let refreshed = 0;
   const cardPostedOn = await fetchCardPostingDays(supabase, bills);
+  const bankDebits = await fetchBillBankDebits(supabase, bills);
   for (const bill of bills) {
     // Line-item grain: source_transaction_id is `${bill.id}:${lineIndex}`, so
     // one bill owns every row under its id prefix. Anchored with the colon so
@@ -383,6 +451,7 @@ export async function refreshBillSettlement(
           settled_at: bill.paid_at || null,
           ...billPaymentLink(bill),
           ...cardPaidOn(bill, cardPostedOn),
+          ...manualPaidOn(bill, bankDebits),
         },
         { count: "exact" },
       )

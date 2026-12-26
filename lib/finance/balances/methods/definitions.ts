@@ -18,6 +18,7 @@ import type { BalanceMethod } from "./registry";
 import { INVENTORY_POOL_KEY } from "../providers/inventoryOnHand";
 import { COGS_OFFSET_KEY } from "@/lib/finance/inventoryRelief";
 import { PROCESSING_FEES_KEY } from "@/lib/finance/squareFees";
+import { GIFT_CARD_DISCOUNTS_KEY } from "@/lib/finance/giftCardCosts";
 import type { CoaAccountRef } from "../../financials/types";
 
 const isReceivable = (coa: CoaAccountRef) => coa.statementSection === "ar";
@@ -808,6 +809,20 @@ const giftCardLiability: BalanceMethod = {
   kind: "calculation",
   summary: "Gift card value your customers have bought, less what they have already spent.",
   appliesTo: isCurrentLiability,
+  setup: [
+    {
+      // OPTIONAL, same contract as the Square balance's processing-fee account:
+      // the method that owns the liability names where its derived P&L row
+      // lands. A card rung up at a discount is owed in full but was not paid
+      // for in full, and the difference needs an account (giftCardCosts.ts).
+      kind: "account",
+      key: GIFT_CARD_DISCOUNTS_KEY,
+      sections: ["revenue", "expenses", "cogs"],
+      optional: true,
+      label: "Account gift cards given away to",
+      help: "Account for discounted or free cards. Blank leaves them unrecorded.",
+    },
+  ],
   steps: [
     {
       providerKey: "giftCardsIssued",
