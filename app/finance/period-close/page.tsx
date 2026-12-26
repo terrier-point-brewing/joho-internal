@@ -164,15 +164,17 @@ function ClosedByCell({ data }: { data: CloseTasksResponse }) {
 }
 
 export default function PeriodClosePage() {
-  // Every month still open, however old, plus the recent ones for context. The
-  // list used to be the last six months only, so a month left open long enough
-  // would have dropped off the one screen that exists to close it.
+  // Every month still open or closed, however old, plus the recent ones for
+  // context. The list used to be the last six months only, so an older month
+  // dropped off the one screen that exists to close it, or to reopen it.
   const { data: openList } = useQuery({
     queryKey: queryKeys.finance.balanceClosePeriods(),
-    queryFn: () => fetchJson<{ open: string[] }>("/api/finance/balance-close/periods"),
+    queryFn: () => fetchJson<{ open: string[]; closed?: string[] }>("/api/finance/balance-close/periods"),
   });
   const open = openList?.open ?? [];
-  const periods = Array.from(new Set([...recentMonthEnds(6), ...open])).sort().reverse();
+  const periods = Array.from(new Set([...recentMonthEnds(6), ...open, ...(openList?.closed ?? [])]))
+    .sort()
+    .reverse();
   const oldestOpen = open[0];
 
   const results = useQueries({
