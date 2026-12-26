@@ -14,7 +14,7 @@ import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 const line = (id: string, amount = 100, date = "2026-12-20T00:00:00Z"): RampBankLine => ({
   id, amount, date, currency_code: "USD", description: "Withdrawal",
-  source_account_name: "Operating", destination_account_name: "DUKEENERGY", sync_status: null,
+  source_account_name: "Operating", destination_account_name: "DUKEENERGY",
 });
 const stored = (id: string, cents = -10000, date = "2026-12-20") => ({ id, date, amount_cents: cents });
 const ids = (ls: RampBankLine[]) => ls.map((l) => l.id);

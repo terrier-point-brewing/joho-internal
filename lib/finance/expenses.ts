@@ -82,12 +82,11 @@ export interface ExpenseRecord {
   ramp_approval_status?:         string | null;
   ramp_original_transaction_id?: string | null;
   /**
-   * What Ramp's write endpoints need to code this row from here. Optional in
-   * the type because bank lines have neither; the card, bill and reimbursement
-   * adapters each write both explicitly (a value or null).
+   * Ramp's own detail about how the row was coded. Kept for reference: nothing
+   * is written back to Ramp. Optional in the type because bank lines have
+   * neither; the card, bill and reimbursement adapters write both explicitly.
    *
-   *   ramp_line_item_id:  bill rows only — Ramp's id for the line, sent back on
-   *                       a bill update so the line keeps its identity.
+   *   ramp_line_item_id:  bill rows only — Ramp's id for the line.
    *   ramp_coding_source: who chose the category in Ramp (MANUAL, WORKFLOW, …).
    *                       Null when uncoded or when Ramp does not say, which is
    *                       always the case for a bill line.
@@ -108,11 +107,9 @@ export interface ExpenseRecord {
   // used to resolve an account from the counterparty rule table.
   counterparty_key:      string | null;
   counterparty_label:    string | null;
-  // Ramp → QuickBooks sync state (Ramp's native DIRECT QB integration). Raw
-  // per-object-type enum; normalized for display in lib/finance/qbSyncStatus.ts.
-  qb_sync_status:        string | null;
-  qb_synced_at:          string | null;   // when Ramp pushed it to QB (card txns only)
-  qb_remote_id:          string | null;   // QB object id (bills only)
+  // The qb_* columns are deliberately absent: they record what Ramp had sent to
+  // QuickBooks before that connection ended (2026-12-23). An upsert leaves a
+  // column it is not given alone, so the record survives re-imports.
 }
 
 export type MappingSource = "unmapped" | "rule" | "manual";

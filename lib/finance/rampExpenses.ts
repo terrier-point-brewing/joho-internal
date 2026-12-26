@@ -74,9 +74,6 @@ export function rampTxnToExpenseRecord(txn: RampTransaction): ExpenseRecord {
     external_account_code: txn.gl_account?.external_id ?? null,
     counterparty_key:      null,
     counterparty_label:    null,
-    qb_sync_status:        txn.sync_status,
-    qb_synced_at:          txn.qb_synced_at,
-    qb_remote_id:          null,
     ramp_original_transaction_id: txn.original_transaction_id || null,
     ramp_line_item_id:     null,
     ramp_coding_source:    txn.gl_account ? txn.gl_coding_source : null,
@@ -137,9 +134,6 @@ export function rampBillToExpenseRecords(bill: RampBill): ExpenseRecord[] {
     counterparty_key:   null,
     counterparty_label: null,
     // Every line item of a bill shares the bill's QB sync state + remote id.
-    qb_sync_status:     bill.sync_status,
-    qb_synced_at:       null,
-    qb_remote_id:       bill.remote_id,
     ...billPaymentLink(bill),
   };
 
@@ -265,9 +259,6 @@ export function rampReimbursementToExpenseRecord(r: RampReimbursement): ExpenseR
     // row asks for nothing.
     counterparty_key:      gl?.id ? null : (normalizeCounterparty(r.merchant) || null),
     counterparty_label:    gl?.id ? null : (r.merchant || null),
-    qb_sync_status:        r.sync_status,
-    qb_synced_at:          null,
-    qb_remote_id:          null,
     ramp_line_item_id:     null,
     ramp_coding_source:    gl ? extractGlCodingSource({
       accounting_field_selections: r.accounting_field_selections,

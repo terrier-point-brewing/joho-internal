@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
   let query = inclusion.applyTo(
     supabase
       .from("bank_ledger")
-      .select(`id, source_transaction_id, amount_cents, currency_code, description, source_account_name, destination_account_name, flow_type, affects_pl, transaction_date, qb_sync_status, qb_synced_at, qb_remote_id, chart_of_accounts_id, mapping_source, unmapped_accepted, ${INCLUSION_COLUMNS}`)
+      .select(`id, source_transaction_id, amount_cents, currency_code, description, source_account_name, destination_account_name, flow_type, affects_pl, transaction_date, chart_of_accounts_id, mapping_source, unmapped_accepted, ${INCLUSION_COLUMNS}`)
       .order("transaction_date", { ascending: false, nullsFirst: false }),
   );
   if (from) query = query.gte("transaction_date", from);

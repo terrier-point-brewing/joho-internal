@@ -12,7 +12,6 @@ vi.mock("./rampExpenses", async (orig) => ({ ...(await orig<object>()), syncExpe
 vi.mock("./bankLedger", async (orig) => ({ ...(await orig<object>()), syncBankLedger: m.syncLedger }));
 vi.mock("./rampArchivedBills", () => ({ setAsideArchivedBills: async () => ({ setAside: [], inClosedMonth: [], errors: [] }) }));
 vi.mock("./payrollMatching", () => ({ matchAllPendingPeriods: async () => ({ periodsMatched: 0, charges: 0, errors: [] }) }));
-vi.mock("./rampGlAccounts", () => ({ syncRampGlAccounts: async () => ({ synced: 0 }) }));
 vi.mock("./spendReview", () => ({ codeTrustedSuggestions: async () => ({ coded: 0, failed: [] }) }));
 
 import { syncAllRamp } from "./rampSync";

@@ -6,16 +6,13 @@ const RAMP_SCOPES    =
   "transactions:read statements:read cards:read users:read business:read reimbursements:read bills:read banking:read transfers:read accounting:read treasury:read";
 
 /**
- * The scopes that let this app CHANGE things in Ramp: set a category, edit a
- * bill, mark something ready for QuickBooks. Requested on their own token, by
- * the handful of functions that write, so that every read in this file keeps
- * running on a token that cannot change anything.
- *
- * Nothing here moves money or changes who can spend: payments, cards, funds,
- * limits and users are not granted to this app in Ramp at all, and must not be
- * added here.
+ * The one scope that lets this app CHANGE anything in Ramp: being its
+ * accounting connection, which is what makes Ramp serve bank lines. Requested
+ * on its own token, so that every read in this file keeps running on a token
+ * that cannot change anything. Spend is coded in this app and never written
+ * back (lib/finance/appCoding.ts), so nothing else is asked for.
  */
-export const RAMP_WRITE_SCOPES = "accounting:write transactions:write bills:write reimbursements:write";
+export const RAMP_WRITE_SCOPES = "accounting:write";
 
 /** One cached token per scope set, so a write token is never handed to a read. */
 const _tokenCache = new Map<string, { token: string; expiresAt: number }>();
@@ -77,8 +74,6 @@ export interface RampTransaction {
   state:                            string;
   user_transaction_time:            string;   // ISO
   accounting_date:                  string;   // ISO
-  sync_status:                      string | null;  // raw Ramp QB sync_status: NOT_SYNC_READY | SYNC_READY | SYNCED
-  qb_synced_at:                     string | null;  // ISO; when Ramp pushed it to QuickBooks (from the API's synced_at)
   gl_account:                       RampGlAccount | null;
   /** Who chose that account in Ramp (MANUAL, WORKFLOW, …); null when uncoded. See extractGlCodingSource. */
   gl_coding_source:                 string | null;
@@ -155,7 +150,6 @@ export interface RampReimbursement {
    * the $704.85 Chase debit of 2026-06-23 settles a $540 claim and a $164.85 one.
    */
   payment_id:      string | null;
-  sync_status:     string | null;
   /** GL coding, at the claim level and per line. Read by extractGlAccount. */
   accounting_field_selections: unknown[];
   line_items:      { accounting_field_selections: unknown[] }[];
@@ -181,7 +175,6 @@ export interface RampBill {
   paid_at:         string | null;
   memo:            string | null;
   invoice_number:  string | null;
-  sync_status:     string | null;  // raw Ramp QB sync_status: NOT_SYNCED | BILL_SYNCED | BILL_AND_PAYMENT_SYNCED
   /**
    * Where the bill stands in Ramp's approval chain, passed through as sent:
    * PENDING and APPROVED have been seen. Separate from `status`, which only
@@ -189,7 +182,6 @@ export interface RampBill {
    * approved and waiting on its payment date, and those need different people.
    */
   approval_status: string | null;
-  remote_id:       string | null;  // the QuickBooks object id Ramp created for this bill
   line_items:      RampBillLineItem[];
   /**
    * How Ramp paid the bill, passed through as sent: CARD, RTP, CHECK, ACH and
@@ -349,8 +341,6 @@ export async function getRampTransactions(from?: string, to?: string): Promise<R
         state:                            t.state ?? "",
         user_transaction_time:            t.user_transaction_time ?? "",
         accounting_date:                  t.accounting_date ?? "",
-        sync_status:                      t.sync_status ?? null,
-        qb_synced_at:                     t.synced_at ?? null,
         gl_account:                       extractGlAccount(t),
         gl_coding_source:                 extractGlCodingSource(t),
         original_transaction_id:         t.original_transaction_id ?? null,
@@ -421,9 +411,7 @@ export async function getRampBills(from?: string, to?: string): Promise<RampBill
         paid_at:         b.paid_at ?? null,
         memo:            b.memo ?? b.vendor_memo ?? null,
         invoice_number:  b.invoice_number ?? null,
-        sync_status:     b.sync_status ?? null,
         approval_status: typeof b.approval_status === "string" && b.approval_status ? b.approval_status : null,
-        remote_id:       b.remote_id ?? null,
         line_items: (b.line_items ?? []).map((li: Record<string, unknown>) => ({
           id:                          typeof li.id === "string" && li.id !== "" ? li.id : null,
           amount:                   parseAmount(li.amount),
@@ -493,67 +481,10 @@ export async function getRampReimbursements(from?: string, to?: string): Promise
         accounting_date:      day,
         payment_processed_at: r.payment_processed_at ?? null,
         payment_id:           r.payment_id ?? null,
-        sync_status:          r.sync_status ?? null,
         accounting_field_selections: r.accounting_field_selections ?? [],
         line_items: (r.line_items ?? []).map((li: Record<string, unknown>) => ({
           accounting_field_selections: (li.accounting_field_selections as unknown[]) ?? [],
         })),
-      });
-    }
-    url = data.page?.next ?? null;
-  }
-  return results;
-}
-
-/**
- * One of the QuickBooks categories Ramp offers when coding spend.
- *
- * The same category has TWO ids and Ramp's write endpoints disagree about which
- * one they want, so both are carried:
- *   ramp_id     — Ramp's own id. What a card transaction is coded with, and the
- *                 `id` extractGlAccount reads off a coded transaction.
- *   external_id — QuickBooks' id. What a bill line is coded with.
- * `code` is the account number a person recognises (and what matches
- * chart_of_accounts.account_number). The `field_*` pair identifies the Category
- * FIELD the account is an option of, which the same endpoints also require.
- */
-export interface RampGlAccountOption {
-  ramp_id:           string;
-  external_id:       string;
-  code:              string | null;
-  name:              string;
-  classification:    string | null;
-  is_active:         boolean;
-  field_ramp_id:     string | null;
-  field_external_id: string | null;
-}
-
-/** Every GL account Ramp knows from QuickBooks, active or not. Needs `accounting:read`. */
-export async function getRampGlAccounts(): Promise<RampGlAccountOption[]> {
-  const token = await getRampToken();
-  const results: RampGlAccountOption[] = [];
-
-  let url: string | null = `${RAMP_BASE}/accounting/accounts?page_size=100`;
-  while (url) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const data: any = await res.json();
-    if (data?.error_v2) throw new Error(`Ramp GL accounts: ${data.error_v2.message}`);
-    if (!res.ok) throw new Error(`Ramp GL accounts: HTTP ${res.status}`);
-
-    for (const a of data.data ?? []) {
-      // An account with neither id cannot be coded to by any endpoint.
-      if (typeof a.ramp_id !== "string" || !a.ramp_id || typeof a.id !== "string" || !a.id) continue;
-      results.push({
-        ramp_id:           a.ramp_id,
-        external_id:       a.id,
-        code:              typeof a.code === "string" && a.code !== "" ? a.code : null,
-        name:              a.name ?? "",
-        classification:    a.classification ?? null,
-        // Absent is not inactive: only an explicit false retires an account.
-        is_active:         a.is_active !== false,
-        field_ramp_id:     a.gl_account_category_info?.ramp_id ?? null,
-        field_external_id: a.gl_account_category_info?.id ?? null,
       });
     }
     url = data.page?.next ?? null;
@@ -639,7 +570,6 @@ export interface RampBankLine {
   description:              string;  // Withdrawal | Deposit | Interest | Vendor Payment | …
   source_account_name:      string | null;
   destination_account_name: string | null;
-  sync_status:              string | null;  // raw Ramp QB sync_status for the bank line
 }
 
 /** Normalize a counterparty/account name into a stable key (lowercase, single-spaced). */
@@ -835,7 +765,6 @@ export async function getRampBankTransactions(from?: string, to?: string): Promi
         description:              t.description ?? "",
         source_account_name:      t.source_account_name ?? null,
         destination_account_name: t.destination_account_name ?? null,
-        sync_status:              t.sync_status ?? null,
       });
     }
     url = data.page?.next ?? null;
@@ -843,10 +772,27 @@ export async function getRampBankTransactions(from?: string, to?: string): Promi
   return results;
 }
 
+/**
+ * Whether a bill missing from the list was archived. "gone" means Ramp said so,
+ * by an archive date or by not knowing the id; any other failure throws, so an
+ * outage is never read as an answer.
+ */
+export async function getRampBillStanding(billId: string): Promise<"live" | "gone"> {
+  const token = await getRampToken();
+  const res = await fetch(`${RAMP_BASE}/bills/${encodeURIComponent(billId)}`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+  });
+  if (res.status === 404) return "gone";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const data: any = await res.json().catch(() => null);
+  if (!res.ok || data?.error_v2) throw new Error(`Ramp bill: ${data?.error_v2?.message ?? `HTTP ${res.status}`}`);
+  if (data?.id !== billId) throw new Error("Ramp bill: unexpected response");
+  return data.archived_at || data.status_summary === "ARCHIVED" ? "gone" : "live";
+}
+
 // ── Writes ───────────────────────────────────────────────────────────────────
-// Everything above only reads. The functions below change things in Ramp, and
-// each was exercised against the live account (direct QuickBooks connection)
-// before being relied on. They run on their own token — see RAMP_WRITE_SCOPES.
+// Everything above only reads. What follows changes Ramp's accounting
+// connection and nothing else, on its own token: see RAMP_WRITE_SCOPES.
 
 /** The accounting system Ramp is connected to, or was. Ramp allows one active connection at a time. */
 export interface RampAccountingConnection {
@@ -874,9 +820,6 @@ export async function getRampAccountingConnections(): Promise<RampAccountingConn
   }));
 }
 
-// The three calls below follow Ramp's published reference and, unlike the
-// other writes here, have NOT yet been run against the live account.
-
 /** Make this app Ramp's accounting connection. It asks for no sync buttons: nothing is pushed anywhere. */
 export async function createRampAccountingConnection(providerName: string): Promise<void> {
   await rampWrite("POST", "/accounting/connection", { remote_provider_name: providerName }, "Ramp accounting connection");
@@ -892,8 +835,8 @@ export async function disconnectRampAccountingConnection(): Promise<void> {
   await rampWrite("DELETE", "/accounting/connection", undefined, "Ramp accounting disconnect");
 }
 
-/** POST/PATCH/DELETE to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */
-async function rampWrite(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown, what: string): Promise<unknown> {
+/** POST/DELETE to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */
+async function rampWrite(method: "POST" | "DELETE", path: string, body: unknown, what: string): Promise<unknown> {
   const token = await getRampToken(RAMP_WRITE_SCOPES);
   const res = await fetch(`${RAMP_BASE}${path}`, {
     method,
@@ -908,152 +851,4 @@ async function rampWrite(method: "POST" | "PATCH" | "DELETE", path: string, body
   if (data?.error_v2) throw new Error(`${what}: ${data.error_v2.message}`);
   if (!res.ok) throw new Error(`${what}: HTTP ${res.status}`);
   return data;
-}
-
-/**
- * Set the QuickBooks category on a card transaction.
- *
- * Takes Ramp's OWN ids for the Category field and the chosen account
- * (`field_ramp_id` / `ramp_id` on RampGlAccountOption), not QuickBooks' — the
- * opposite of a bill line. Card transactions are the only thing this endpoint
- * accepts. A category set this way shows in Ramp as rule-coded (WORKFLOW), not
- * hand-coded, and re-coding a transaction that is already marked ready for
- * QuickBooks leaves it ready.
- */
-export async function codeRampTransaction(transactionId: string, fieldRampId: string, optionRampId: string): Promise<void> {
-  await rampWrite("POST", "/accounting/codings", {
-    object_type: "TRANSACTION",
-    object_id:   transactionId,
-    accounting_coding_selections: [{ accounting_field_id: fieldRampId, accounting_field_option_id: optionRampId }],
-  }, "Ramp coding");
-}
-
-/**
- * Flag card transactions or reimbursements as reviewed, so Ramp includes them
- * in its next push to QuickBooks. It does not push by itself: an item marked
- * here was seen to sit at SYNC_READY afterwards. Bills are not accepted.
- *
- * All-or-nothing on Ramp's side: one id it cannot find fails the whole call.
- */
-export async function markRampReadyToSync(objectType: "TRANSACTION" | "REIMBURSEMENT", ids: string[]): Promise<void> {
-  for (let i = 0; i < ids.length; i += 500) {
-    await rampWrite("POST", "/accounting/ready-to-sync", { object_type: objectType, object_ids: ids.slice(i, i + 500) }, "Ramp ready-to-sync");
-  }
-}
-
-/** One accounting selection in the shape a bill update takes: QuickBooks' ids, not Ramp's. */
-export interface RampBillSelectionInput {
-  field_external_id:        string;
-  field_option_external_id: string;
-}
-
-/** A bill line as it has to be sent back. Amount is DOLLARS, as a decimal string. */
-export interface RampBillLineInput {
-  id:                           string;
-  amount:                       string;
-  memo:                         string | null;
-  purchase_order_line_item_id?: string;
-  accounting_field_selections:  RampBillSelectionInput[];
-}
-
-/** What is needed to edit a bill's lines safely, read fresh from Ramp. */
-export interface RampBillForEdit {
-  id:              string;
-  status:          string;          // OPEN | PAID
-  approval_status: string | null;   // APPROVED | PENDING | …
-  sync_status:     string | null;
-  /** Null when a line carries something this app cannot send back unchanged. */
-  lines:           RampBillLineInput[] | null;
-  /** Why `lines` is null, in words an operator can act on. */
-  unsendable:      string | null;
-}
-
-/**
- * Turn a bill's lines, as Ramp returns them, into the shape its update takes.
- *
- * A bill update REPLACES every line, so anything not sent back is lost. This is
- * therefore strict: a line with no id, or a selection without both of
- * QuickBooks' ids (a free-text field, say), makes the whole bill unsendable
- * rather than being quietly dropped. Exported for tests.
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function billLinesForUpdate(rawLines: any[]): { lines: RampBillLineInput[] } | { unsendable: string } {
-  const lines: RampBillLineInput[] = [];
-  for (const [i, li] of rawLines.entries()) {
-    if (typeof li?.id !== "string" || !li.id) return { unsendable: `line ${i + 1} has no id` };
-    const minor = li.amount?.amount;
-    const rate  = li.amount?.minor_unit_conversion_rate ?? 100;
-    if (typeof minor !== "number" || !Number.isFinite(minor) || !rate) return { unsendable: `line ${i + 1} has no amount` };
-
-    const selections: RampBillSelectionInput[] = [];
-    for (const sel of li.accounting_field_selections ?? []) {
-      const field  = sel?.category_info?.external_id;
-      const option = sel?.external_id;
-      if (typeof field !== "string" || !field || typeof option !== "string" || !option) {
-        return { unsendable: `line ${i + 1} has a "${sel?.category_info?.name ?? "custom"}" field this app cannot send back unchanged` };
-      }
-      selections.push({ field_external_id: field, field_option_external_id: option });
-    }
-
-    lines.push({
-      id:     li.id,
-      amount: (minor / rate).toFixed(2),
-      memo:   typeof li.memo === "string" ? li.memo : null,
-      ...(typeof li.purchase_order_line_item_id === "string" && li.purchase_order_line_item_id
-        ? { purchase_order_line_item_id: li.purchase_order_line_item_id } : {}),
-      accounting_field_selections: selections,
-    });
-  }
-  return { lines };
-}
-
-/**
- * Whether a bill missing from the list was archived. "gone" means Ramp said so,
- * by an archive date or by not knowing the id; any other failure throws, so an
- * outage is never read as an answer.
- */
-export async function getRampBillStanding(billId: string): Promise<"live" | "gone"> {
-  const token = await getRampToken();
-  const res = await fetch(`${RAMP_BASE}/bills/${encodeURIComponent(billId)}`, {
-    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
-  });
-  if (res.status === 404) return "gone";
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const data: any = await res.json().catch(() => null);
-  if (!res.ok || data?.error_v2) throw new Error(`Ramp bill: ${data?.error_v2?.message ?? `HTTP ${res.status}`}`);
-  if (data?.id !== billId) throw new Error("Ramp bill: unexpected response");
-  return data.archived_at || data.status_summary === "ARCHIVED" ? "gone" : "live";
-}
-
-/** Read one bill fresh, in the shape an edit needs. Never from the stored copy: the lines must be current. */
-export async function getRampBillForEdit(billId: string): Promise<RampBillForEdit> {
-  const token = await getRampToken();
-  const res = await fetch(`${RAMP_BASE}/bills/${encodeURIComponent(billId)}`, {
-    headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
-  });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const data: any = await res.json();
-  if (data?.error_v2) throw new Error(`Ramp bill: ${data.error_v2.message}`);
-  if (!res.ok) throw new Error(`Ramp bill: HTTP ${res.status}`);
-
-  const built = billLinesForUpdate(Array.isArray(data.line_items) ? data.line_items : []);
-  return {
-    id:              data.id,
-    status:          data.status ?? "",
-    approval_status: data.approval_status ?? null,
-    sync_status:     data.sync_status ?? null,
-    lines:           "lines" in built ? built.lines : null,
-    unsendable:      "unsendable" in built ? built.unsendable : null,
-  };
-}
-
-/**
- * Replace a bill's lines. EVERY line must be sent, each with its own id, or
- * Ramp drops the ones left out — build the list from getRampBillForEdit and
- * change only what is meant to change. Ramp accepts this for approved bills
- * only. Verified on a paid bill; an OPEN bill has not been tried, and editing
- * one may send it back through approval.
- */
-export async function updateRampBillLines(billId: string, lines: RampBillLineInput[]): Promise<void> {
-  await rampWrite("PATCH", `/bills/${encodeURIComponent(billId)}`, { line_items: lines }, "Ramp bill update");
 }
