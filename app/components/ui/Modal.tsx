@@ -53,7 +53,10 @@ export function Modal({
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     if (!panel) return;
-    const first = panel.querySelector<HTMLElement>(`${FOCUSABLE}:not([aria-label="Close"])`);
+    // `:is()` so the exclusion applies to every kind of control. Appended to the
+    // bare list it bound only to the last selector, so the close button, first
+    // in the panel, took the focus from the field the box was opened for.
+    const first = panel.querySelector<HTMLElement>(`:is(${FOCUSABLE}):not([aria-label="Close"])`);
     (first ?? panel).focus({ preventScroll: true });
     const trap = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || modalStack[modalStack.length - 1] !== modalId) return;

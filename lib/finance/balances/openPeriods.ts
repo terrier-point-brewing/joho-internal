@@ -76,9 +76,42 @@ export function unclosedPeriodEnds(events: CloseEvent[], today: string): string[
   return Array.from(open).sort().slice(-MAX_OPEN_PERIODS);
 }
 
-/** The same, read from the close record. `today` is the brewery's calendar day. */
-export async function listOpenPeriodEnds(supabase: SupabaseClient, today: string): Promise<string[]> {
+/**
+ * Every ended month that is closed right now, oldest first.
+ *
+ * The periods index lists these as well as the open ones. It used to list the
+ * open months plus the last six, so a closed month older than that had no row
+ * and could only be reopened by typing its address.
+ */
+export function closedPeriodEnds(events: CloseEvent[], today: string): string[] {
+  const latestEnded = mostRecentlyEndedMonthEnd(today);
+  const latest = new Map<string, CloseEvent>();
+  for (const e of events) {
+    const seen = latest.get(e.period_end);
+    if (!seen || e.created_at > seen.created_at) latest.set(e.period_end, e);
+  }
+  return Array.from(latest.values())
+    .filter((e) => e.action === "closed" && e.period_end <= latestEnded)
+    .map((e) => e.period_end)
+    .sort();
+}
+
+async function readCloseEvents(supabase: SupabaseClient): Promise<CloseEvent[]> {
   const { data, error } = await supabase.from("balance_period_closes").select("period_end, action, created_at");
   if (error) throw new Error(error.message);
-  return unclosedPeriodEnds((data ?? []) as CloseEvent[], today);
+  return (data ?? []) as CloseEvent[];
+}
+
+/** The same, read from the close record. `today` is the brewery's calendar day. */
+export async function listOpenPeriodEnds(supabase: SupabaseClient, today: string): Promise<string[]> {
+  return unclosedPeriodEnds(await readCloseEvents(supabase), today);
+}
+
+/** Open and closed months from one read of the close record. */
+export async function listPeriodEnds(
+  supabase: SupabaseClient,
+  today: string,
+): Promise<{ open: string[]; closed: string[] }> {
+  const events = await readCloseEvents(supabase);
+  return { open: unclosedPeriodEnds(events, today), closed: closedPeriodEnds(events, today) };
 }
