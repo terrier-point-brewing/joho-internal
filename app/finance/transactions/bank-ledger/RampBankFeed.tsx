@@ -1,7 +1,8 @@
 "use client";
 /**
  * Ramp only serves bank transactions while an accounting system is connected to
- * it. This connects the app as that system, and says what the feed holds.
+ * it, and offers only the categories that system sends. This connects the app as
+ * that system, sends the categories, and says what the feed holds.
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,6 +19,8 @@ interface FeedState {
   connection: "app" | "other" | "none";
   provider: string | null;
   feed: { ok: true; known: number; fresh: number; held: number } | { ok: false; error: string } | null;
+  /** Only in the answer to connecting or sending. */
+  accountsSent?: number;
 }
 
 export default function RampBankFeed() {
@@ -58,7 +61,7 @@ export default function RampBankFeed() {
           {change.error && <p className="text-danger">{change.error.message}</p>}
           {data?.connection === "none" && (
             <>
-              <p>Ramp shares bank transactions only with a connected accounting system, and none is connected. Bills and card charges still import.</p>
+              <p>Ramp shares bank transactions only with a connected accounting system, and none is connected. Bills and card charges still import, but Ramp has no categories to offer on them.</p>
               <button type="button" className="btn-primary" onClick={() => setConfirming("connect")}>Connect this app</button>
             </>
           )}
@@ -73,7 +76,19 @@ export default function RampBankFeed() {
                 </p>
               ) : <p className="text-danger">{data.feed?.error}</p>}
               {data.connection === "app" && (
-                <button type="button" className="btn-secondary" onClick={() => setConfirming("disconnect")}>Disconnect</button>
+                <>
+                  <p>
+                    {data.accountsSent !== undefined
+                      ? `${data.accountsSent} categories sent to Ramp.`
+                      : "Ramp's categories come from the chart of accounts here and update nightly."}
+                  </p>
+                  <div className="flex gap-2">
+                    <button type="button" className="btn-primary" disabled={change.isPending} onClick={() => change.mutate("connect")}>
+                      {change.isPending ? "Working…" : "Send categories to Ramp"}
+                    </button>
+                    <button type="button" className="btn-secondary" disabled={change.isPending} onClick={() => setConfirming("disconnect")}>Disconnect</button>
+                  </div>
+                </>
               )}
             </>
           )}
@@ -83,8 +98,8 @@ export default function RampBankFeed() {
         <ConfirmDialog
           title={confirming === "connect" ? "Connect this app to Ramp?" : "Disconnect this app from Ramp?"}
           message={confirming === "connect"
-            ? "Ramp will show this app as its accounting system, and QuickBooks cannot be connected to Ramp while it is. No money moves, and you can disconnect later. New bank transactions will import from then on."
-            : "Bank transactions will stop importing from Ramp. Bills and card charges are not affected."}
+            ? "Ramp will show this app as its accounting system, and QuickBooks cannot be connected to Ramp while it is. No money moves, and you can disconnect later. New bank transactions will import from then on, and Ramp will offer the categories in the chart of accounts here."
+            : "Bank transactions will stop importing from Ramp, and Ramp will have no categories to offer on bills."}
           confirmLabel={confirming === "connect" ? "Connect" : "Disconnect"}
           tone={confirming === "connect" ? "primary" : "danger"}
           busy={change.isPending}

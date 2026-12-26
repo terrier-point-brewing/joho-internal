@@ -19,6 +19,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { syncAllRamp } from "@/lib/finance/rampSync";
+import { sendAccountsToRamp } from "@/lib/finance/rampAccounts";
 import { recordProviderSyncResult } from "@/lib/finance/balances/connections";
 
 const LOOKBACK_DAYS = 45;
@@ -35,8 +36,20 @@ export async function runRampExpensesSync(supabase: SupabaseClient) {
   try {
     const result = await syncAllRamp(supabase, fromStr, toStr);
     const connectionsReported = await recordProviderSyncResult(supabase, "ramp", { ok: true });
+    // Keeps Ramp's category list matching the chart of accounts. Best-effort:
+    // the import above is done and stands without it.
+    let accountsSent = 0;
+    let accountsError: string | null = null;
+    try {
+      accountsSent = await sendAccountsToRamp(supabase);
+    } catch (err) {
+      accountsError = err instanceof Error ? err.message : String(err);
+      console.error("[rampExpensesSync] categories not sent to Ramp", { error: accountsError });
+    }
     return {
       ...result,
+      accountsSent,
+      accountsError,
       // Lifted out of `pruned`, which is nested: the Cron Jobs history summarises
       // a run from its scalar fields only, and "this run touched N rows somebody
       // had coded by hand" is the one number nobody should have to dig for. The
