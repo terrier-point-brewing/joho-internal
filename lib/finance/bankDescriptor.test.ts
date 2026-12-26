@@ -38,6 +38,9 @@ describe("specific descriptor patterns", () => {
   // confidently mapped.
   it("keeps Ramp's three movements apart", () => {
     expect(specificCounterpartyFromDescriptor(REAL.rampWallet)).toBe("Ramp Wallet");
+    expect(specificCounterpartyFromDescriptor(
+      "ORIG CO NAME:RAMP ORIG ID:9186939000 DESC DATE: CO ENTRY DESCR:ACH WITHDRSEC:CCD TRACE#:074920904742597 EED:261223 IND ID: IND NAME:TPB OPERATING FUNDS RAMP ACH WALLET WITHDRAWAL TRN: 3574742597TC",
+    )).toBe("Ramp Wallet");
     expect(specificCounterpartyFromDescriptor(REAL.rampStatement)).toBe("Ramp Card Statement");
     expect(specificCounterpartyFromDescriptor(REAL.rampReimburseLiao)).toBe("Ramp Reimbursement");
   });

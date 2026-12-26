@@ -64,8 +64,9 @@ interface DescriptorPattern {
  */
 const SPECIFIC: DescriptorPattern[] = [
   {
-    // Chase -> Ramp wallet. The money has not left the business.
-    test: /RAMP\s+WALLET\s+DEPOSIT/i,
+    // Between Chase and the Ramp wallet, either way: "RAMP WALLET DEPOSIT" going
+    // out, "RAMP ACH WALLET WITHDRAWAL" coming back. It never leaves the business.
+    test: /RAMP\s+(?:ACH\s+)?WALLET\s+(?:DEPOSIT|WITHDRAWAL)/i,
     name: "Ramp Wallet",
   },
   {
