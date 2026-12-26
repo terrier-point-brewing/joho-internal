@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { rampTxnToExpenseRecord, rampBillToExpenseRecords, refreshBillSettlement, syncRampExpenses, cardPaidOn } from "./rampExpenses";
+import { rampTxnToExpenseRecord, rampBillToExpenseRecords, refreshBillSettlement, syncRampExpenses, cardPaidOn, manualPaidOn } from "./rampExpenses";
 import type { RampTransaction, RampBill } from "@/lib/ramp";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -516,5 +516,29 @@ describe("syncRampExpenses", () => {
     const res = await syncRampExpenses(client, [glTxn("t1", null)]);
     expect(res).toMatchObject({ mapped: 0, unmapped: 1, new_rules: 0 });
     expect(captured.expenseUpserts[0]).toMatchObject({ mapping_source: "unmapped" });
+  });
+});
+
+describe("manualPaidOn", () => {
+  const manual = { id: "b1", amount: 146.32, payment_method: "PAID_MANUALLY", payment_sent_on: null, paid_at: "2026-10-01T14:00:00Z", payment_transaction_ids: [] } as unknown as Parameters<typeof manualPaidOn>[0];
+
+  it("dates a hand-paid bill from the day a payment of its total left the bank", () => {
+    expect(manualPaidOn(manual, [{ amountCents: -14632, date: "2026-09-29" }])).toEqual({ payment_sent_on: "2026-09-29" });
+  });
+
+  it("takes the nearest of two payments for the same amount", () => {
+    const debits = [{ amountCents: -14632, date: "2026-09-20" }, { amountCents: -14632, date: "2026-09-29" }];
+    expect(manualPaidOn(manual, debits)).toEqual({ payment_sent_on: "2026-09-29" });
+  });
+
+  it("leaves the bill alone when no payment matches the amount or the fortnight", () => {
+    expect(manualPaidOn(manual, [{ amountCents: -14633, date: "2026-09-29" }])).toEqual({});
+    expect(manualPaidOn(manual, [{ amountCents: -14632, date: "2026-08-01" }])).toEqual({});
+  });
+
+  it("never touches a bill Ramp paid itself, or one that already has a sent date", () => {
+    const debits = [{ amountCents: -14632, date: "2026-09-29" }];
+    expect(manualPaidOn({ ...manual, payment_method: "ACH" }, debits)).toEqual({});
+    expect(manualPaidOn({ ...manual, payment_sent_on: "2026-09-30" }, debits)).toEqual({});
   });
 });

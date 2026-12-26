@@ -16,6 +16,7 @@ import { fetchDepreciationState, type ScheduleState } from "@/lib/finance/deprec
 import { fetchInventoryValueSeries, firstTrackedMonth, type InventoryValueSeries } from "@/lib/finance/inventoryRelief";
 import { fetchCostOfBeerSoldByMonth, type CostOfBeerSoldByMonth } from "@/lib/finance/costOfBeerSold";
 import { fetchSquareFeeSeries, type SquareFeeSeries } from "@/lib/finance/squareFees";
+import { fetchGiftCardDiscountSeries, type GiftCardDiscountSeries } from "@/lib/finance/giftCardCosts";
 import { fetchExciseExpenseByMonth } from "@/lib/finance/exciseExpense";
 import { fetchAllRows, PAGE_CONCURRENCY, PAGE_SIZE } from "@/lib/supabase/paginate";
 import { isMissingFunction } from "@/lib/supabase/missingFunction";
@@ -78,6 +79,8 @@ export interface FinancialsSourcesResult {
    * overstating profit. Null while no fee account is configured.
    */
   squareFeeSeries: SquareFeeSeries | null;
+  /** Gift card value given away. P&L only (non-cash); null on the cash-flow statement or when no account is named. */
+  giftCardDiscountSeries?: GiftCardDiscountSeries | null;
   /**
    * Excise accrued per month from the shipment record, "YYYY-MM" → POSITIVE
    * cents. NON-CASH like depreciation (payments post to the liability
@@ -838,6 +841,7 @@ export async function fetchFinancialsSources(params: { statement: StatementKind;
     ? await fetchCostOfBeerSoldByMonth(supabase, months, firstTrackedMonth(inventoryValueSeries))
     : {};
   const squareFeeSeries = await fetchSquareFeeSeries(supabase, months);
+  const giftCardDiscountSeries = statement === "pl" ? await fetchGiftCardDiscountSeries(supabase, months) : null;
 
   return {
     coa,
@@ -853,6 +857,7 @@ export async function fetchFinancialsSources(params: { statement: StatementKind;
     inventoryValueSeries,
     costOfBeerSold,
     squareFeeSeries,
+    giftCardDiscountSeries,
     exciseExpenseByMonth,
   };
 }

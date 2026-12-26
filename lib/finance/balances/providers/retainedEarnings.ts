@@ -81,6 +81,7 @@ import { fetchDepreciationState } from "@/lib/finance/depreciation/state";
 import { cumulativeInventoryReliefThrough } from "@/lib/finance/inventoryRelief";
 import { currentBreweryMonth, saleCutoffUtc } from "@/lib/utils/datetime";
 import { cumulativeSquareFeesThrough } from "@/lib/finance/squareFees";
+import { cumulativeGiftCardDiscountsThrough } from "@/lib/finance/giftCardCosts";
 import { cumulativeExciseExpenseThrough } from "@/lib/finance/exciseExpense";
 import { registerProvider } from "../registry";
 import type { BalanceContext, BalanceProvider } from "../registry";
@@ -216,16 +217,18 @@ export const retainedEarnings: BalanceProvider = {
     // (That gap itself remains untouched, for that comment's own reasons.)
     const throughMonth = periodEnd.slice(0, 7);
     const liveMonth = currentBreweryMonth();
-    const [depreciationStates, inventoryCents, squareFeeCents, exciseCents] = await Promise.all([
+    const [depreciationStates, inventoryCents, squareFeeCents, exciseCents, giftCardDiscountCents] = await Promise.all([
       fetchDepreciationState(supabase, coa),
       cumulativeInventoryReliefThrough(supabase, throughMonth, liveMonth),
       cumulativeSquareFeesThrough(supabase, throughMonth),
       cumulativeExciseExpenseThrough(supabase, throughMonth),
+      cumulativeGiftCardDiscountsThrough(supabase, throughMonth),
     ]);
     netIncomeCents += cumulativeDepreciationThrough(depreciationStates, throughMonth);
     netIncomeCents += inventoryCents;
     netIncomeCents += squareFeeCents;
     netIncomeCents += exciseCents;
+    netIncomeCents += giftCardDiscountCents;
 
     // Equity is credit-normal; the internal convention stores liabilities
     // and equity NEGATIVE (normalizeSign.ts's NEGATIVE_SECTIONS), so a

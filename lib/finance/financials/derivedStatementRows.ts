@@ -32,6 +32,7 @@ import { seriesFor, type ScheduleState } from "@/lib/finance/depreciation/state"
 import { firstTrackedMonth, reliefDeltasByMonth, type InventoryValueSeries } from "@/lib/finance/inventoryRelief";
 import type { CostOfBeerSoldByMonth } from "@/lib/finance/costOfBeerSold";
 import type { SquareFeeSeries } from "@/lib/finance/squareFees";
+import type { GiftCardDiscountSeries } from "@/lib/finance/giftCardCosts";
 import { EXCISE_EXPENSE_ACCOUNT_NUMBER } from "@/lib/finance/exciseExpense";
 
 function synthesizedRow(
@@ -265,6 +266,36 @@ export function injectSquareFeeRows(
   return [
     ...rows,
     synthesizedRow(series.coaId, "(Card processing fees)", "Card processing fees", "square_payment_fees", [], amounts, coaMap),
+  ];
+}
+
+/**
+ * One row for gift card value given away, negative. NON-CASH, like
+ * depreciation: nothing was paid out, the brewery took on a debt to the card's
+ * holder for less than its face value. See lib/finance/giftCardCosts.ts.
+ */
+export function injectGiftCardDiscountRows(
+  rows: FinancialsRow[],
+  series: GiftCardDiscountSeries | null,
+  months: string[],
+  coa: CoaRecord[],
+): FinancialsRow[] {
+  if (!series || months.length === 0) return rows;
+  const coaMap = new Map(coa.map((c) => [c.id, c]));
+
+  const amounts: Record<string, number> = {};
+  let hasNonZero = false;
+  for (const month of months) {
+    const cents = series.feeCentsByMonth[month] ?? 0;
+    // `0 - cents`, not `-cents` — see injectSquareFeeRows on -0.
+    amounts[month] = 0 - cents;
+    if (cents !== 0) hasNonZero = true;
+  }
+  if (!hasNonZero) return rows;
+
+  return [
+    ...rows,
+    synthesizedRow(series.coaId, "(Gift cards given away)", "Gift cards given away", "pos_line_items", [], amounts, coaMap),
   ];
 }
 

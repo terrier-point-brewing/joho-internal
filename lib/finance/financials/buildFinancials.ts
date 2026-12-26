@@ -17,7 +17,7 @@ import { fetchFinancialsSources } from "./fetchSources";
 import { aggregateRows } from "./aggregateRows";
 import { buildKpis, buildDataQuality } from "./summaries";
 import { injectManualNetSales } from "./manualNetSales";
-import { injectDepreciationRows, injectExciseExpenseRows, injectInventoryCostRows, injectSquareFeeRows } from "./derivedStatementRows";
+import { injectDepreciationRows, injectExciseExpenseRows, injectInventoryCostRows, injectSquareFeeRows, injectGiftCardDiscountRows } from "./derivedStatementRows";
 import { HREFS, coaAccountRefsOf } from "./statementCommon";
 import { buildBalanceSheetFinancials } from "./buildBalanceSheetFinancials";
 import type { FinancialsResponse, StatementKind } from "./types";
@@ -65,6 +65,8 @@ async function buildFlowFinancials(statement: "pl" | "cash_flow", year: number):
   rows = injectExciseExpenseRows(rows, src.exciseExpenseByMonth ?? null, months, src.coa);
   // Square fees arrive for BOTH statements: real cash, withheld at source.
   rows = injectSquareFeeRows(rows, src.squareFeeSeries ?? null, months, src.coa);
+  // Gift cards given away: derived and non-cash, so supplied for the P&L alone.
+  rows = injectGiftCardDiscountRows(rows, src.giftCardDiscountSeries ?? null, months, src.coa);
 
   // operatingCashCents only makes sense for the cash_flow statement (net
   // income computed over the already cash-filtered rows == direct-method

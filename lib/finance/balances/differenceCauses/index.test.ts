@@ -4,9 +4,13 @@ import { explainBalancingDifference } from "../differenceBreakdown";
 import { CAUSE_DETECTORS } from "./index";
 
 /** A client whose three functions answer with the given rows, recording what was asked. */
-function client(answers: Record<string, unknown[] | { error: string }>) {
+function client(answers: Record<string, unknown[] | { error: string }>, sources: { provider_key: string; config: Record<string, unknown> }[] = []) {
   const asked: { fn: string; args: Record<string, unknown> }[] = [];
+  const configChain: Record<string, unknown> = {};
+  for (const m of ["select", "in"]) configChain[m] = () => configChain;
+  configChain.eq = async () => ({ data: sources, error: null });
   const supabase = {
+    from: () => configChain,
     rpc: async (fn: string, args: Record<string, unknown>) => {
       asked.push({ fn, args });
       const a = answers[fn] ?? [];
@@ -85,6 +89,17 @@ describe("the known causes of a balancing difference", () => {
     expect(out.causes.map((c) => c.key)).toEqual(["gift_comp", "unbooked", "unmapped", "duplicated"]);
     expect(out.errors).toHaveLength(3);
     expect(out.errors[0]).toMatch(/statement timeout/);
+  });
+
+  it("stops listing gift card giveaways and load fees once an account is named for them", async () => {
+    const { supabase } = client(OCTOBER, [
+      { provider_key: "giftCardLiability", config: { discountsCoaId: "coa-4910" } },
+      { provider_key: "squareStoredBalance", config: { processingFeesCoaId: "coa-6430" } },
+    ]);
+    const out = await explainBalancingDifference(supabase, "2026-10-31", 0, CAUSE_DETECTORS);
+    expect(out.causes.map((c) => c.key)).not.toContain("gift_comp");
+    expect(out.causes.map((c) => c.key)).not.toContain("gift_card_load_fee");
+    expect(out.causes.map((c) => c.key)).toContain("unmapped");
   });
 
   it("gives every cause its own key", () => {

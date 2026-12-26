@@ -131,15 +131,26 @@ export async function fetchOrderLinesByOrder(
     chart_of_accounts_id: string | null;
     net_sales_cents: number | null;
     tax_cents: number | null;
+    square_line_item_uid: string | null;
   }>(() =>
     supabase
       .from("pos_line_items")
-      .select("order_id, chart_of_accounts_id, net_sales_cents, tax_cents")
+      .select("order_id, chart_of_accounts_id, net_sales_cents, tax_cents, square_line_item_uid")
       .in("order_id", unique)
       .order("id", { ascending: true }),
   );
 
+  // Each Square line once, whatever is stored. The match is on an EXACT total,
+  // so a line saved twice (two syncs of one order overlapping, before the
+  // unique key existed) doubled a $50 deposit to $100, matched nothing, and
+  // left two deposit refunds on contra-revenue instead of the liability.
+  const seen = new Set<string>();
   for (const r of rows) {
+    if (r.square_line_item_uid) {
+      const key = `${r.order_id}:${r.square_line_item_uid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
     const list = byOrder.get(r.order_id);
     const line: RoutableOrderLine = {
       chartOfAccountsId: r.chart_of_accounts_id,
