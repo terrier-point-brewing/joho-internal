@@ -34,6 +34,7 @@
  * through its Gift Cards API; connecting that would turn this into a reported
  * balance like Ramp's rather than a derived one, and is the honest upgrade path.
  */
+import { saleCutoffUtc } from "@/lib/utils/datetime";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { isMissingFunction } from "@/lib/supabase/missingFunction";
@@ -43,9 +44,8 @@ import type { CoaAccountRef } from "../../financials/types";
 
 /** Exclusive upper bound: the first instant after periodEnd's calendar day, UTC. Mirrors accruals.ts. */
 function exclusiveEnd(periodEnd: string): string {
-  const d = new Date(`${periodEnd}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString();
+  // The brewery's midnight, not UTC's: see saleCutoffUtc.
+  return saleCutoffUtc(periodEnd);
 }
 
 /** Square's line-item marker for a gift card load, and its tender type when one is spent. */

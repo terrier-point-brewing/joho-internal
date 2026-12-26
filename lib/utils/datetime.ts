@@ -62,6 +62,20 @@ export function dayStartUtc(dateStr: string, tz: string = BREWERY_TZ): string {
   return wallClockToUtc(y, mo, d, 0, 0, 0, 0, tz).toISOString();
 }
 
+/**
+ * The first instant AFTER the given calendar day at the brewery, as a UTC ISO
+ * string: the exclusive upper bound for "sales through this day".
+ *
+ * Every reader of Square orders and refunds for a month end must use this one
+ * cut. Square's own balance, payouts and fees follow the brewery's day; a
+ * reader that cuts at UTC midnight instead counts the last evening's sales in
+ * the next month, and the books disagree by exactly those sales.
+ */
+export function saleCutoffUtc(dateStr: string, tz: string = BREWERY_TZ): string {
+  const [y, mo, d] = dateStr.split("-").map(Number);
+  return wallClockToUtc(y, mo, d + 1, 0, 0, 0, 0, tz).toISOString();
+}
+
 // End of the given calendar day (23:59:59.999 brewery-local) as a UTC ISO string.
 export function dayEndUtc(dateStr: string, tz: string = BREWERY_TZ): string {
   const [y, mo, d] = dateStr.split("-").map(Number);

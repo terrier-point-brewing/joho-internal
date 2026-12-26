@@ -183,13 +183,13 @@ describe("gift cards — summed by the database", () => {
   it("takes cards sold from one database sum, bounded by the day after the month end", async () => {
     const { client, asked } = rpcClient({ gift_cards_issued_cents: 21000 });
     expect(await giftCardsIssued.compute(ctx(client, "2026-11-30"))).toBe(-21000);
-    expect(asked).toEqual([{ fn: "gift_cards_issued_cents", args: { p_end: "2026-12-01T00:00:00.000Z" } }]);
+    expect(asked).toEqual([{ fn: "gift_cards_issued_cents", args: { p_end: "2026-12-01T05:00:00.000Z" } }]);
   });
 
   it("takes cards spent from the gift card tender sum", async () => {
     const { client, asked } = rpcClient({ square_tender_cents: 11678 });
     expect(await giftCardsRedeemed.compute(ctx(client, "2026-11-30"))).toBe(11678);
-    expect(asked[0].args).toEqual({ p_end: "2026-12-01T00:00:00.000Z", p_type: "SQUARE_GIFT_CARD" });
+    expect(asked[0].args).toEqual({ p_end: "2026-12-01T05:00:00.000Z", p_type: "SQUARE_GIFT_CARD" });
   });
 
   it("raises a real database error instead of quietly paging", async () => {

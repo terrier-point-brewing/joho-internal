@@ -478,7 +478,7 @@ describe("transactionPostings — sales lines summed by the database", () => {
     });
 
     expect(await transactionPostings.compute(ctx(supabase))).toBe(-300);
-    expect(calls).toContain('rpc.pos_net_sales_by_account({"p_end":"2026-02-01T00:00:00.000Z"})');
+    expect(calls).toContain('rpc.pos_net_sales_by_account({"p_end":"2026-02-01T05:00:00.000Z"})');
     expect(calls.some((c) => c.startsWith("pos_line_items."))).toBe(false);
   });
 

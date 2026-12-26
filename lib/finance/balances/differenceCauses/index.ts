@@ -5,13 +5,14 @@
  * The finding is done in the database: three functions, each one read, each
  * returning the records it blames tagged with a cause. A detector here is one
  * of those tags given a name and a sentence. Run against May to November 2026,
- * these eleven add up to each month's balancing difference to the cent.
+ * these causes added up to each month's balancing difference to the cent.
  *
  * Adding one means returning a new tag from a function (or a new function) and
  * listing it below. A rule that can only say "about this much" does not
  * belong: every row must be a record somebody can open.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { saleCutoffUtc } from "@/lib/utils/datetime";
 import type { CauseDetector, CauseKind, CauseRecord } from "../differenceBreakdown";
 
 interface Row {
@@ -24,12 +25,8 @@ interface Row {
 
 type Source = (supabase: SupabaseClient, periodEnd: string) => Promise<Row[]>;
 
-/** First instant after the month end, UTC: the cut the sales side uses. */
-function exclusiveEnd(periodEnd: string): string {
-  const d = new Date(`${periodEnd}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString();
-}
+/** First instant after the month end at the brewery: the cut the sales side uses. */
+const exclusiveEnd = saleCutoffUtc;
 
 async function call(supabase: SupabaseClient, fn: string, args: Record<string, unknown>): Promise<Record<string, unknown>[]> {
   const { data, error } = await supabase.rpc(fn, args);
@@ -103,12 +100,10 @@ function cause(
 }
 
 export const CAUSE_DETECTORS: CauseDetector[] = [
-  cause(squareTiming, "squareTiming", "late_card_sale", "Card sales after 8pm on the last day", "timing",
-    "Square counts these in this month. The sales side cuts the month at midnight UTC, which is 8pm Eastern, so it counts them in the next one."),
+  cause(squareTiming, "squareTiming", "late_card_sale", "Card sales straddling the last midnight", "timing",
+    "Square took the card payment on one side of midnight on the last day and the order was closed on the other, so the money and the sale fall in different months."),
   cause(squareTiming, "squareTiming", "refund_dated_late", "Refunds dated a month late", "timing",
     "The money left Square the day the refund was started. Sales are reduced on the day Square finished it, which fell in the next month."),
-  cause(squareTiming, "squareTiming", "cash_refund", "Cash refunds still counted in the till", "permanent",
-    "Sales were reduced for these refunds, but the cash handed back was never taken out of Cash on Hand."),
   cause(squareTiming, "squareTiming", "gift_card_load_fee", "Square's fee on gift card loads", "permanent",
     "Square keeps 2.5% of each gift card load. Its balance is lower by the fee, and no expense is booked for it."),
   cause(squareOrders, "squareOrders", "gift_comp", "Gift cards given away", "permanent",

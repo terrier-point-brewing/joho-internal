@@ -164,7 +164,7 @@ function fakeClient(opts: {
   return { client: client as unknown as SupabaseClient, splitsQueryCalls, matchesQueryCalls, periodsQueryCalls, expensesOrCalls, carriedInLookups };
 }
 
-const RANGE = { startDateStr: "2026-01-01", start: "2026-01-01T00:00:00Z", endDateStr: "2026-01-31", end: "2026-02-01T00:00:00Z" };
+const RANGE = { startDateStr: "2026-01-01", start: "2026-01-01T00:00:00Z", endDateStr: "2026-01-31", end: "2026-02-01T00:00:00Z", saleStart: "2026-01-01T05:00:00.000Z", saleEnd: "2026-02-01T05:00:00.000Z" };
 
 describe("fetchExpenses", () => {
   describe("bills spread over the months they cover", () => {
@@ -215,7 +215,7 @@ describe("fetchExpenses", () => {
 
     it("has nothing to carry in when the range runs from inception", async () => {
       const { client, carriedInLookups } = fakeClient({ expenses: [BILL], splits: [], servicePeriods: [PERIOD] });
-      await fetchExpenses(client, { ...RANGE, startDateStr: null, start: null }, false);
+      await fetchExpenses(client, { ...RANGE, startDateStr: null, start: null, saleStart: null }, false);
       expect(carriedInLookups).toEqual([]);
     });
   });
@@ -580,12 +580,20 @@ function fakeRefundClient(rows: unknown[]) {
 describe("fetchRefunds", () => {
   it("posts a refund with no line detail as one row on the contra account", async () => {
     const client = fakeRefundClient([
-      { id: "r0", chart_of_accounts_id: "contra", amount_cents: 600, refunded_at: "2026-07-02", refund_lines: [] },
+      { id: "r0", chart_of_accounts_id: "contra", amount_cents: 600, refunded_at: "2026-07-02T15:00:00Z", refund_lines: [] },
     ]);
     const rows = await fetchRefunds(client, RANGE);
     expect(rows).toEqual([
       { id: "r0", chartOfAccountsId: "contra", amountCents: 600, refundedAt: "2026-07-02" },
     ]);
+  });
+
+  it("dates a refund by the brewery's day, so one made on the last evening stays in that month", async () => {
+    // 9:30pm Eastern on July 31 is already August 1 in UTC.
+    const client = fakeRefundClient([
+      { id: "late", chart_of_accounts_id: "contra", amount_cents: 600, refunded_at: "2026-08-01T01:30:00Z", refund_lines: [] },
+    ]);
+    expect((await fetchRefunds(client, RANGE))[0].refundedAt).toBe("2026-07-31");
   });
 
   it("explodes an app-issued refund onto each original line's own account", async () => {

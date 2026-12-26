@@ -8,6 +8,7 @@
 // exact function the consolidated-financials aggregation path uses) so this
 // provider cannot drift from it.
 
+import { saleCutoffUtc } from "@/lib/utils/datetime";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { normalizeSignedCents } from "@/lib/finance/financials/normalizeSign";
@@ -23,9 +24,8 @@ import type { BalanceContext, BalanceProvider } from "../registry";
 
 /** Exclusive upper bound: the first instant after periodEnd's calendar day, UTC -- for the one source (pos_line_items, via square_orders.transaction_date) keyed by a timestamp rather than a plain date. */
 function exclusiveEnd(periodEnd: string): string {
-  const d = new Date(`${periodEnd}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString();
+  // The brewery's midnight, not UTC's: see saleCutoffUtc.
+  return saleCutoffUtc(periodEnd);
 }
 
 /** account_type/statement_section lookup for `coaId`, shaped for coaSection(). Null if the account row can't be found (nothing to compute a section against). */

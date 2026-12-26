@@ -79,7 +79,7 @@ import type { CoaRecord, ExpenseRecord } from "@/lib/finance/financials/aggregat
 import { fetchCoa, fetchExpenses } from "@/lib/finance/financials/fetchSources";
 import { coaAccountRefsOf } from "@/lib/finance/financials/statementCommon";
 import { fetchInventoryValueSeries } from "@/lib/finance/inventoryRelief";
-import { currentBreweryMonth } from "@/lib/utils/datetime";
+import { currentBreweryMonth, dayStartUtc, saleCutoffUtc } from "@/lib/utils/datetime";
 import { monthsThroughPeriodEnd } from "@/lib/finance/balances/providers/retainedEarnings";
 import { fetchBalances } from "@/lib/finance/balances/snapshot";
 import { debitCredit } from "@/lib/finance/export/postings";
@@ -598,7 +598,14 @@ async function loadPayrollEarnedBy(admin: AdminClient, periodEnd: string, coa: C
   const to = addDays(periodEnd, PAY_RUN_LOOKAHEAD_DAYS);
   const expenses = await fetchExpenses(
     admin,
-    { startDateStr: from, start: `${from}T00:00:00Z`, endDateStr: to, end: `${addDays(to, 1)}T00:00:00Z` },
+    {
+      startDateStr: from,
+      start: `${from}T00:00:00Z`,
+      endDateStr: to,
+      end: `${addDays(to, 1)}T00:00:00Z`,
+      saleStart: dayStartUtc(from),
+      saleEnd: saleCutoffUtc(to),
+    },
     false,
   );
   return payrollEarnedBy(expenses, coa, periodEnd);
