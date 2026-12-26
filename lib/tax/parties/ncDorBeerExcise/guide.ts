@@ -113,13 +113,17 @@ export const ncDorBeerExciseGuide: FilingGuide = {
     `Download both forms below. They already carry the brewery's details; this is the ${monthYear(ctx.periodEnd)} return.`,
     "Type the figures below into the boxes with the same names. Type them — NC DOR does not accept handwriting — and use no commas.",
     "Print both forms, then sign and date each one.",
-    `Post the two originals (not photocopies) to the address below, postmarked by ${usDate(ctx.dueDate)}. If that day is a weekend or state holiday, the next business day counts.`,
-    "Scan or photograph the signed forms before posting — step 4 asks for them.",
+    "Scan or photograph the signed forms — step 5 asks for them.",
+    "Set the forms aside. They are posted in step 4, after the payment.",
   ],
   entryGroups,
   amountDueCents: (fields) =>
     fields.cents_total_payment_due == null ? null : floorCentsToWholeDollar(fields.cents_total_payment_due),
   mail: {
+    steps: (ctx) => [
+      "Put the two signed originals (not photocopies) in an envelope. No payment goes in with them.",
+      `Post it to the address below, postmarked by ${usDate(ctx.dueDate)}. If that day is a weekend or state holiday, the next business day counts.`,
+    ],
     enclose: ["Form B-C-710, signed and dated", "Form B-C-715, signed and dated"],
     addressLines: ["North Carolina Department of Revenue", "PO Box 25000", "Raleigh, NC 27640"],
   },
@@ -129,7 +133,7 @@ export const ncDorBeerExciseGuide: FilingGuide = {
       `Choose the alcoholic beverage (beer) tax, the period ${monthYear(ctx.periodEnd)}, and pay ${amount}.`,
       "Choose bank draft and enter the bank details below — it has no fee. A card costs $2 per $100.",
       `Submit before 5 pm Eastern on the business day before ${usDate(ctx.dueDate)}. A late payment loses the 2% discount.`,
-      "Keep the confirmation page open — step 4 needs its confirmation number. Save it as a PDF.",
+      "Save the confirmation page as a PDF before closing it — step 5 needs its confirmation number.",
     ],
     needsBankAccount: true,
     portal: { name: "NC DOR eBusiness Center", url: NC_DOR_EBUSINESS_CENTER_URL },

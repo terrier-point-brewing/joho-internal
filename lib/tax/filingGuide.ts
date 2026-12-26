@@ -51,7 +51,11 @@ export interface FilingGuide {
   method: FilingMethod;
   /** Short name for where the return goes, used on the button and in the steps. */
   portalName: string;
-  /** Step 2, as short imperative sentences in the order they are done. */
+  /**
+   * Step 2, as short imperative sentences in the order they are done. For an
+   * online filing this files the return; for a postal one it only gets the
+   * forms printed and signed — posting them is `mail.steps`, after payment.
+   */
   fileSteps(ctx: GuideContext): string[];
   /** Step 2's box-by-box list. */
   entryGroups(fields: WorksheetFields, ctx: GuideContext): GuideEntryGroup[];
@@ -61,8 +65,10 @@ export interface FilingGuide {
    * the number the completion gate compares the recorded payment against.
    */
   amountDueCents(fields: WorksheetFields): number | null;
-  /** Postal filing only. */
+  /** Postal filing only: its own step, after payment. */
   mail?: {
+    /** Step 4 of a postal filing, as short imperative sentences. */
+    steps(ctx: GuideContext): string[];
     /** What goes in the envelope. */
     enclose: string[];
     addressLines: string[];
@@ -75,7 +81,7 @@ export interface FilingGuide {
     /** Where payment is made when that is NOT where the return is filed. */
     portal?: { name: string; url: string };
   };
-  /** The proof recorded in step 4. */
+  /** The proof recorded in the last step (4 online, 5 by post). */
   reference: { label: string; hint: string };
 }
 

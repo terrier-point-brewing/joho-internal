@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Step 4 of a filing: record the proof, the amount paid and the date. Saving
+ * The last step of a filing: record the proof, the amount paid and the date. Saving
  * this is what completes the task — there is no separate "mark done".
  *
  * The amount is pre-filled with what was due and the date with today, so the
@@ -160,8 +160,10 @@ export default function CompletePanel({
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
       {!isCompleted && (
         <p className="text-sm text-body max-w-prose">
-          Do this straight after filing and paying, while the confirmation is still on screen. Finishing here is what
-          marks the filing done.
+          {guide?.method === "mail"
+            ? "Do this once the envelope is posted."
+            : "Do this straight after filing and paying, while the confirmation is still on screen."}{" "}
+          Finishing here is what marks the filing done.
         </p>
       )}
       {error && <Banner tone="danger">{error}</Banner>}

@@ -19,7 +19,7 @@
  * step 1: it is the working, not the instructions.
  *
  * Once `task.status === "completed"` everything is a read-only record: no
- * autosave, no recompute (the API refuses both as well), and step 4 shows
+ * autosave, no recompute (the API refuses both as well), and the last step shows
  * what was recorded.
  */
 import { useEffect, useRef, useState } from "react";
@@ -118,7 +118,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [recomputing, setRecomputing] = useState(false);
   const [recomputeError, setRecomputeError] = useState<string | null>(null);
-  // A manual edit that has not reached the server yet. Step 4 waits on it: the
+  // A manual edit that has not reached the server yet. The last step waits on it: the
   // completion route checks the payment against the SAVED figures.
   const [pendingSave, setPendingSave] = useState(false);
   // "I have dealt with the warnings" — reset whenever the figures are
@@ -300,7 +300,10 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
 
   const daysLeft = daysBetween(today, task.due_date);
   // On a postal filing the saved link is where the PAYMENT is made — the
-  // return itself has no portal — so it belongs to step 3, not step 2.
+  // return itself has no portal — so it belongs to the Pay step, not step 2.
+  // It also has one step more: forms are prepared, then paid for, then posted.
+  const byMail = guide?.method === "mail";
+  const recordStep = byMail ? 5 : 4;
   const filePortalUrl = guide?.method === "online" ? party?.filingUrl : null;
   const payPortal = guide?.pay.portal
     ? { name: guide.pay.portal.name, url: party?.filingUrl || guide.pay.portal.url }
@@ -332,7 +335,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
                   ? "Due today"
                   : `Due in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
             </Badge>
-            <p className="text-sm text-secondary">Work down the four steps. The last one marks this filing done.</p>
+            <p className="text-sm text-secondary">Work down the {byMail ? "five" : "four"} steps. The last one marks this filing done.</p>
           </div>
         )}
 
@@ -417,8 +420,8 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
           </details>
         </FilingStep>
 
-        {/* ── 2. File it ───────────────────────────────────────────────── */}
-        <FilingStep n={2} title={guide?.method === "mail" ? "Fill in the forms and post them" : "File it"} status={laterStatus}>
+        {/* ── 2. File it, or prepare the forms for a postal filing ─────── */}
+        <FilingStep n={2} title={byMail ? "Prepare and print the forms" : "File it"} status={laterStatus}>
           {!guide ? (
             <Banner tone="danger">No filing steps are set up for this filing. Tell an admin before going further.</Banner>
           ) : (
@@ -462,32 +465,6 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
 
               <EntryList groups={guide.entryGroups(worksheet.fields, ctx)} />
 
-              {guide.mail && !isCompleted && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">In the envelope</p>
-                    <ul className="list-disc pl-5 text-sm text-body space-y-0.5">
-                      {guide.mail.enclose.map((item) => (
-                        <li key={item}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Post to</p>
-                    <address className="not-italic text-sm text-strong">
-                      {guide.mail.addressLines.map((line) => (
-                        <span key={line} className="block">
-                          {line}
-                        </span>
-                      ))}
-                    </address>
-                    <div className="mt-1">
-                      <CopyButton text={guide.mail.addressLines.join("\n")} />
-                    </div>
-                  </div>
-                </div>
-              )}
-
               {!isCompleted && (identity.business.length > 0 || identity.representative.length > 0) && (
                 <details className="border-t border-line/60 pt-3">
                   <summary className="text-xs font-medium text-secondary cursor-pointer select-none">
@@ -504,7 +481,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
         </FilingStep>
 
         {/* ── 3. Pay ───────────────────────────────────────────────────── */}
-        <FilingStep n={3} title="Pay" status={laterStatus}>
+        <FilingStep n={3} title={byMail ? "Pay online" : "Pay"} status={laterStatus}>
           {isCompleted ? (
             <p className="text-sm text-body">
               Paid {task.amount_paid_cents != null ? fmtCents(task.amount_paid_cents) : "—"}
@@ -512,7 +489,7 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
             </p>
           ) : amountDueCents === 0 ? (
             <p className="text-sm text-body">
-              Nothing to pay this period. The return still has to be filed — carry on to step 4 once it is.
+              Nothing to pay this period. The return still has to be filed — {byMail ? "post it in step 4." : "carry on to step 4 once it is."}
             </p>
           ) : (
             guide && (
@@ -543,8 +520,44 @@ export default function TaxWorksheetShell({ taskId }: { taskId: string }) {
           )}
         </FilingStep>
 
-        {/* ── 4. Record it ─────────────────────────────────────────────── */}
-        <FilingStep n={4} title="Record it" status={laterStatus}>
+        {/* ── 4. Post it (postal filing only) ──────────────────────────── */}
+        {guide?.mail && (
+          <FilingStep n={4} title="Post the forms" status={laterStatus}>
+            {isCompleted ? (
+              <p className="text-sm text-body">Posted to {guide.mail.addressLines.join(", ")}.</p>
+            ) : (
+              <>
+                <HowTo steps={guide.mail.steps(ctx)} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">In the envelope</p>
+                    <ul className="list-disc pl-5 text-sm text-body space-y-0.5">
+                      {guide.mail.enclose.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Post to</p>
+                    <address className="not-italic text-sm text-strong">
+                      {guide.mail.addressLines.map((line) => (
+                        <span key={line} className="block">
+                          {line}
+                        </span>
+                      ))}
+                    </address>
+                    <div className="mt-1">
+                      <CopyButton text={guide.mail.addressLines.join("\n")} />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </FilingStep>
+        )}
+
+        {/* ── Last. Record it ──────────────────────────────────────────── */}
+        <FilingStep n={recordStep} title="Record it" status={laterStatus}>
           <div id="complete-panel">
             <CompletePanel
               taskId={taskId}

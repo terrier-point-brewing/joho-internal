@@ -38,6 +38,13 @@ describe("filing guides", () => {
     expect(Array.isArray(guide.entryGroups({}, ctx))).toBe(true);
     if (guide.method === "mail") expect(guide.mail?.addressLines.length).toBeGreaterThan(0);
   });
+
+  it("NC DOR beer excise prepares the forms, then pays, then posts them", () => {
+    const guide = getFilingGuide("nc_dor_beer_excise")!;
+    // The postmark deadline belongs to the posting step, which follows payment.
+    expect(guide.fileSteps(ctx).join(" ")).not.toContain("postmarked");
+    expect(guide.mail!.steps(ctx).join(" ")).toContain("postmarked by 12-15-2026");
+  });
 });
 
 describe("formatting", () => {
