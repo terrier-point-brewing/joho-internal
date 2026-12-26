@@ -292,20 +292,20 @@ export const rampOpenBills: AlertSource = {
   async load(admin, { today }) {
     const { data, error } = await admin
       .from("expenses")
-      .select("source_transaction_id, merchant_name, amount_cents, accounting_date, ramp_approval_status")
+      .select("source_transaction_id, merchant_name, amount_cents, accounting_date, state, ramp_approval_status")
       .eq("ramp_object", "bill")
-      .eq("state", "OPEN")
+      .in("state", ["OPEN", "ARCHIVED"])
       .is("excluded_at", null)
       .order("accounting_date", { ascending: true })
       .limit(1000);
     if (error) throw new Error(error.message);
-    type Row = { source_transaction_id: string; merchant_name: string | null; amount_cents: number; accounting_date: string | null; ramp_approval_status: string | null };
+    type Row = { source_transaction_id: string; merchant_name: string | null; amount_cents: number; accounting_date: string | null; state: string; ramp_approval_status: string | null };
 
     // One bill is one row per line item (`<billId>:<line>`); the alert is per bill.
-    const bills = new Map<string, { vendor: string; cents: number; date: string | null; approval: string | null }>();
+    const bills = new Map<string, { vendor: string; cents: number; date: string | null; archived: boolean; approval: string | null }>();
     for (const r of (data ?? []) as Row[]) {
       const id = r.source_transaction_id.split(":")[0];
-      const bill = bills.get(id) ?? { vendor: r.merchant_name?.trim() || "A vendor", cents: 0, date: r.accounting_date, approval: r.ramp_approval_status };
+      const bill = bills.get(id) ?? { vendor: r.merchant_name?.trim() || "A vendor", cents: 0, date: r.accounting_date, archived: r.state === "ARCHIVED", approval: r.ramp_approval_status };
       bill.cents += Math.abs(r.amount_cents);
       bills.set(id, bill);
     }
@@ -314,7 +314,16 @@ export const rampOpenBills: AlertSource = {
     for (const [id, b] of bills) {
       const href = `/finance/transactions/expenses?q=${encodeURIComponent(b.vendor)}`;
       const dated = `Bill dated ${b.date ?? "an unknown date"}.`;
-      if (b.approval === "APPROVED") {
+      if (b.archived) {
+        items.push({
+          key: `ramp-bill-archived:${id}`,
+          title: `${b.vendor} — ${dollars(b.cents)} archived in Ramp but still counted here`,
+          detail: `${dated} That month is closed, so it was left alone. If the bill was a duplicate, reopen the month and exclude it.`,
+          href,
+          severity: "danger",
+          when: b.date,
+        });
+      } else if (b.approval === "APPROVED") {
         // Approved and inside its terms is Ramp doing its job, not a to-do.
         if (daysSince(b.date ?? today, today) < APPROVED_BILL_STALE_DAYS) continue;
         items.push({
