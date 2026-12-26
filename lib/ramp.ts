@@ -1,4 +1,5 @@
 import { env } from "./env";
+import { chunk } from "./utils/chunk";
 
 const RAMP_TOKEN_URL = "https://api.ramp.com/developer/v1/token";
 const RAMP_BASE      = "https://api.ramp.com/developer/v1";
@@ -7,7 +8,8 @@ const RAMP_SCOPES    =
 
 /**
  * The one scope that lets this app CHANGE anything in Ramp: being its
- * accounting connection, which is what makes Ramp serve bank lines. Requested
+ * accounting connection, which is what makes Ramp serve bank lines, and giving
+ * it the category list that connection owes it (rampAccounts.ts). Requested
  * on its own token, so that every read in this file keeps running on a token
  * that cannot change anything. Spend is coded in this app and never written
  * back (lib/finance/appCoding.ts), so nothing else is asked for.
@@ -792,7 +794,7 @@ export async function getRampBillStanding(billId: string): Promise<"live" | "gon
 
 // ── Writes ───────────────────────────────────────────────────────────────────
 // Everything above only reads. What follows changes Ramp's accounting
-// connection and nothing else, on its own token: see RAMP_WRITE_SCOPES.
+// connection and its category list, nothing else, on its own token: see RAMP_WRITE_SCOPES.
 
 /** The accounting system Ramp is connected to, or was. Ramp allows one active connection at a time. */
 export interface RampAccountingConnection {
@@ -833,6 +835,20 @@ export async function reactivateRampAccountingConnection(id: string): Promise<vo
 /** Unlink the ACTIVE API connection; the endpoint takes no id, so callers check whose it is first. */
 export async function disconnectRampAccountingConnection(): Promise<void> {
   await rampWrite("DELETE", "/accounting/connection", undefined, "Ramp accounting disconnect");
+}
+
+export interface RampGlAccountUpload {
+  id:             string;  // ours; Ramp updates the account it already holds under this id
+  name:           string;
+  code?:          string;  // the account number
+  classification: "EXPENSE" | "ASSET" | "LIABILITY";
+}
+
+/** Add or update the categories Ramp offers. All or nothing per batch; Ramp takes 500 at a time. */
+export async function uploadRampGlAccounts(accounts: RampGlAccountUpload[]): Promise<void> {
+  for (const gl_accounts of chunk(accounts, 500)) {
+    await rampWrite("POST", "/accounting/accounts", { gl_accounts }, "Ramp categories");
+  }
 }
 
 /** POST/DELETE to Ramp on the write token. Resolves to the parsed body, or null when Ramp sends none. */

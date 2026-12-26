@@ -1,6 +1,7 @@
 /**
  * GET    /api/finance/ramp/accounting-connection  Who Ramp is connected to, and what the bank feed returns.
- * POST   same path                                Connect this app as Ramp's accounting system.
+ * POST   same path                                Connect this app as Ramp's accounting system and send it
+ *                                                 the category list. Repeating it only sends the list again.
  * DELETE same path                                Disconnect it.
  *
  * All three answer with the resulting state. Reading the feed here imports
@@ -14,6 +15,7 @@ import { getRampTransfers } from "@/lib/ramp";
 import {
   connectRampBankFeed, disconnectRampBankFeed, getRampConnectionStatus, readRampBankFeed, RampConnectionConflict,
 } from "@/lib/finance/rampBankFeed";
+import { sendAccountsToRamp } from "@/lib/finance/rampAccounts";
 import { apiError } from "@/lib/utils/api";
 
 export const dynamic = "force-dynamic";
@@ -39,16 +41,21 @@ async function currentState() {
   };
 }
 
-async function respond(change?: () => Promise<void>): Promise<Response> {
+async function connectAndSendAccounts() {
+  await connectRampBankFeed();
+  return { accountsSent: await sendAccountsToRamp(createSupabaseAdminClient()) };
+}
+
+async function respond(change?: () => Promise<{ accountsSent: number } | void>): Promise<Response> {
   try { await requirePermission(CAP.financeTransactionsManage); } catch (res) { return res as Response; }
   try {
-    await change?.();
-    return NextResponse.json(await currentState());
+    const done = await change?.();
+    return NextResponse.json({ ...await currentState(), ...done });
   } catch (err) {
     return apiError(err, err instanceof RampConnectionConflict ? 409 : 500);
   }
 }
 
 export async function GET()    { return respond(); }
-export async function POST()   { return respond(connectRampBankFeed); }
+export async function POST()   { return respond(connectAndSendAccounts); }
 export async function DELETE() { return respond(disconnectRampBankFeed); }
