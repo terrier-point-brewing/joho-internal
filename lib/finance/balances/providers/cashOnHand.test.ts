@@ -73,7 +73,7 @@ describe("cashTaken", () => {
     const { client, calls } = recordingClient([order(["CASH", 100])]);
     await cashTaken.compute(ctx(client));
     expect(calls).toContainEqual({ method: "eq", args: ["status", "COMPLETED"] });
-    expect(calls).toContainEqual({ method: "lt", args: ["transaction_date", "2026-12-01T00:00:00.000Z"] });
+    expect(calls).toContainEqual({ method: "lt", args: ["transaction_date", "2026-12-01T05:00:00.000Z"] });
   });
 
   it("contributes nothing before the first cash sale", async () => {
@@ -90,21 +90,41 @@ describe("the cashOnHand method", () => {
 });
 
 describe("cashTaken — summed by the database", () => {
-  it("takes the till total from the cash tender sum and never pages orders", async () => {
+  function client(refunds: { amount_cents: number }[]) {
     const asked: Record<string, unknown>[] = [];
-    const client = {
-      from: () => {
-        throw new Error("the paged fallback must not run when the function answers");
+    const filters: string[] = [];
+    const chain: Record<string, unknown> = {};
+    for (const m of ["select", "eq", "lt", "order"]) {
+      chain[m] = (...args: unknown[]) => (filters.push(`${m}(${args.join(",")})`), chain);
+    }
+    chain.range = async () => ({ data: refunds, error: null });
+    const supabase = {
+      from: (table: string) => {
+        if (table !== "square_refunds") throw new Error(`the paged fallback must not read ${table} when the function answers`);
+        return chain;
       },
       rpc: async (_fn: string, args: Record<string, unknown>) => {
         asked.push(args);
         return { data: 554725, error: null };
       },
     } as unknown as SupabaseClient;
+    return { supabase, asked, filters };
+  }
+  const ctx = (supabase: SupabaseClient) =>
+    ({ supabase, periodEnd: "2026-11-30", coaId: "coa-1010", config: {} }) as BalanceContext;
 
-    const result = await cashTaken.compute({ supabase: client, periodEnd: "2026-11-30", coaId: "coa-1010", config: {} } as BalanceContext);
+  it("takes the till total from the cash tender sum and never pages orders", async () => {
+    const { supabase, asked } = client([]);
+    expect(await cashTaken.compute(ctx(supabase))).toBe(554725);
+    expect(asked).toEqual([{ p_end: "2026-12-01T05:00:00.000Z", p_type: "CASH" }]);
+  });
 
-    expect(result).toBe(554725);
-    expect(asked).toEqual([{ p_end: "2026-12-01T00:00:00.000Z", p_type: "CASH" }]);
+  it("takes cash refunds back out of the till", async () => {
+    const { supabase, filters } = client([{ amount_cents: 650 }, { amount_cents: 24738 }, { amount_cents: 1299 }]);
+    expect(await cashTaken.compute(ctx(supabase))).toBe(554725 - 26687);
+    // Only refunds that went back as cash, and only finished ones.
+    expect(filters).toContain("eq(raw_data->>destination_type,CASH)");
+    expect(filters).toContain("eq(status,COMPLETED)");
+    expect(filters).toContain("lt(refunded_at,2026-12-01T05:00:00.000Z)");
   });
 });

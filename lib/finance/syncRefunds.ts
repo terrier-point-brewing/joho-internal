@@ -59,9 +59,13 @@ export function normalizeRefund(refund: RefundLike): NormalizedRefund {
     currency: refund.amount_money?.currency ?? "USD",
     status: refund.status ?? null,
     reason: refund.reason ?? null,
-    // Square sends created_at on refund.created and updated_at on refund.updated;
-    // prefer the latter so a status change (PENDING → COMPLETED) advances the time.
-    refundedAt: refund.updated_at ?? refund.created_at ?? null,
+    // The day the refund was STARTED, not the day Square finished processing
+    // it. The money leaves Square's balance when the refund is created; a card
+    // refund then takes days to reach COMPLETED, and `updated_at` moves with
+    // it. Dating by `updated_at` put a refund started on the 30th into the
+    // next month's sales while the cash had already gone in this one, which
+    // was $191.84 of June's balancing difference and $365.83 of October's.
+    refundedAt: refund.created_at ?? refund.updated_at ?? null,
     raw: refund as object,
   };
 }

@@ -22,6 +22,7 @@
 // other direction: its input is `expenses.amount_cents`, already negative
 // because a bill is an outflow, so it must NOT be negated a second time.
 
+import { saleCutoffUtc } from "@/lib/utils/datetime";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isMissingFunction } from "@/lib/supabase/missingFunction";
 import { fetchAllRows } from "@/lib/supabase/paginate";
@@ -32,9 +33,8 @@ import { billOwedAtFilter, invoiceOwedAtFilter } from "../owedAt";
 
 /** Exclusive upper bound: the first instant after periodEnd's calendar day, UTC. Mirrors fetchSources.ts's own range.end construction. */
 function exclusiveEnd(periodEnd: string): string {
-  const d = new Date(`${periodEnd}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString();
+  // The brewery's midnight, not UTC's: see saleCutoffUtc.
+  return saleCutoffUtc(periodEnd);
 }
 
 // ── openInvoiceAr ────────────────────────────────────────────────────────

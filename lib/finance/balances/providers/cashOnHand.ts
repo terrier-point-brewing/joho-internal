@@ -29,10 +29,12 @@
  *
  * ── What this cannot answer ──────────────────────────────────────────────────
  * It knows cash rung up in Square and cash that somebody has coded as banked.
- * Cash paid out of the till (a supplier paid in notes, a float topped up, a
- * cash refund) is invisible, so the figure reads HIGH by that much until it is
- * recorded as a manual entry; the method carries a corrections step for it.
+ * Cash paid out of the till (a supplier paid in notes, a float topped up) is
+ * invisible, so the figure reads HIGH by that much until it is recorded as a
+ * manual entry; the method carries a corrections step for it. Cash REFUNDS are
+ * not in that list: Square records them, and `cashTaken` takes them back out.
  */
+import { saleCutoffUtc } from "@/lib/utils/datetime";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAllRows } from "@/lib/supabase/paginate";
 import { isMissingFunction } from "@/lib/supabase/missingFunction";
@@ -44,9 +46,8 @@ import type { CoaAccountRef } from "../../financials/types";
 
 /** Exclusive upper bound: the first instant after periodEnd's calendar day, UTC. Mirrors giftCards.ts. */
 function exclusiveEnd(periodEnd: string): string {
-  const d = new Date(`${periodEnd}T00:00:00.000Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString();
+  // The brewery's midnight, not UTC's: see saleCutoffUtc.
+  return saleCutoffUtc(periodEnd);
 }
 
 /** Square's tender type for notes and coins. */
@@ -102,6 +103,25 @@ async function fetchCashTakenCents(supabase: SupabaseClient, periodEnd: string):
   return sumCashTenders(rows);
 }
 
+/**
+ * Cash handed back across the bar. Square records where each refund went; one
+ * with destination CASH came out of the till, not off a card. Sales are already
+ * reduced for it, so leaving it in the till count overstated Cash on Hand by
+ * every cash refund ever made ($266.87 by November 2026).
+ */
+async function fetchCashRefundedCents(supabase: SupabaseClient, periodEnd: string): Promise<number> {
+  const rows = await fetchAllRows<{ amount_cents: number | null }>(() =>
+    supabase
+      .from("square_refunds")
+      .select("amount_cents")
+      .eq("status", "COMPLETED")
+      .eq("raw_data->>destination_type", CASH_TENDER_TYPE)
+      .lt("refunded_at", exclusiveEnd(periodEnd))
+      .order("id", { ascending: true }),
+  );
+  return rows.reduce((s, r) => s + (r.amount_cents ?? 0), 0);
+}
+
 /** Bank lines coded to `coaId`, through the same inclusion gate every other bank reader uses. */
 async function fetchBankedLines(
   supabase: SupabaseClient,
@@ -128,12 +148,12 @@ export const cashTaken: BalanceProvider = {
   kind: "derived",
   appliesTo: isCashAccount,
   async compute(ctx: BalanceContext): Promise<number | null> {
-    const cents = await sharedRead(ctx, `cashTaken:${ctx.periodEnd}`, () =>
+    const taken = await sharedRead(ctx, `cashTaken:${ctx.periodEnd}`, () =>
       fetchCashTakenCents(ctx.supabase, ctx.periodEnd),
     );
     // No cash sale yet is not a reconciled nil balance. Same guard as giftCardsIssued.
-    if (cents <= 0) return null;
-    return cents;
+    if (taken <= 0) return null;
+    return taken - (await fetchCashRefundedCents(ctx.supabase, ctx.periodEnd));
   },
 };
 

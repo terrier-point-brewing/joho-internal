@@ -450,7 +450,13 @@ export async function syncSquareOrders(
   for (let i = 0; i < posLineItems.length; i += BATCH_SIZE) {
     const { data, error } = await supabase
       .from("pos_line_items")
-      .insert(posLineItems.slice(i, i + BATCH_SIZE))
+      // Upsert on the line's own identity, not a plain insert. Two syncs of the
+      // same order can overlap (a refund fires several webhooks at once): both
+      // delete, both insert, and the order ends up with every line twice --
+      // sale, deposit and tax booked twice against money collected once. With
+      // the unique index (migration 20270111090000) the second writer lands on
+      // the first one's rows and gets the same ids back.
+      .upsert(posLineItems.slice(i, i + BATCH_SIZE), { onConflict: "order_id,square_line_item_uid" })
       .select("id, order_id, square_line_item_uid");
     if (error) {
       errors.push(`POS line items batch ${i}: ${error.message}`);
@@ -477,7 +483,10 @@ export async function syncSquareOrders(
     taxRows.push(...buildLineItemTaxRows(order, uidMap));
   }
   for (let i = 0; i < taxRows.length; i += BATCH_SIZE) {
-    const { error } = await supabase.from("pos_line_item_taxes").insert(taxRows.slice(i, i + BATCH_SIZE));
+    const { error } = await supabase
+      .from("pos_line_item_taxes")
+      // Same reason as the lines above: the overlapping sync writes the same tax rows.
+      .upsert(taxRows.slice(i, i + BATCH_SIZE), { onConflict: "line_item_id,square_tax_id" });
     if (error) errors.push(`POS line item taxes batch ${i}: ${error.message}`);
   }
 

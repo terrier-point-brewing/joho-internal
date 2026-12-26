@@ -79,7 +79,7 @@ import { buildKpis } from "@/lib/finance/financials/summaries";
 import { cumulativeDepreciationThrough } from "@/lib/finance/financials/derivedStatementRows";
 import { fetchDepreciationState } from "@/lib/finance/depreciation/state";
 import { cumulativeInventoryReliefThrough } from "@/lib/finance/inventoryRelief";
-import { currentBreweryMonth } from "@/lib/utils/datetime";
+import { currentBreweryMonth, saleCutoffUtc } from "@/lib/utils/datetime";
 import { cumulativeSquareFeesThrough } from "@/lib/finance/squareFees";
 import { cumulativeExciseExpenseThrough } from "@/lib/finance/exciseExpense";
 import { registerProvider } from "../registry";
@@ -89,7 +89,14 @@ import type { BalanceContext, BalanceProvider } from "../registry";
 function cumulativeRangeThrough(periodEnd: string): DateRange {
   const nextDay = new Date(`${periodEnd}T00:00:00.000Z`);
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
-  return { startDateStr: null, start: null, endDateStr: periodEnd, end: nextDay.toISOString() };
+  return {
+    startDateStr: null,
+    start: null,
+    endDateStr: periodEnd,
+    end: nextDay.toISOString(),
+    saleStart: null,
+    saleEnd: saleCutoffUtc(periodEnd),
+  };
 }
 
 /** aggregateRows' own month key: the first 7 characters, for a plain date or an ISO timestamp alike. */

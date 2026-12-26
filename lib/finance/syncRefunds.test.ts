@@ -13,7 +13,7 @@ const refund: RefundLike = {
 };
 
 describe("normalizeRefund", () => {
-  it("maps a Square refund into our shape, preferring updated_at for the time", () => {
+  it("maps a Square refund into our shape, dated by when it was started", () => {
     const n = normalizeRefund(refund);
     expect(n).toMatchObject({
       squareRefundId: "REFUND_1",
@@ -23,14 +23,14 @@ describe("normalizeRefund", () => {
       currency: "USD",
       status: "COMPLETED",
       reason: "Customer changed mind",
-      refundedAt: "2026-07-05T12:05:00Z",
+      refundedAt: "2026-07-05T12:00:00Z",
     });
   });
 
-  it("falls back to created_at when updated_at is absent", () => {
-    const { updated_at, ...noUpdate } = refund;
-    void updated_at;
-    expect(normalizeRefund(noUpdate).refundedAt).toBe("2026-07-05T12:00:00Z");
+  it("falls back to updated_at when created_at is absent", () => {
+    const { created_at, ...noCreate } = refund;
+    void created_at;
+    expect(normalizeRefund(noCreate).refundedAt).toBe("2026-07-05T12:05:00Z");
   });
 
   it("defaults amount to 0 and currency to USD when missing", () => {
@@ -53,7 +53,7 @@ describe("buildRefundRow", () => {
       amount_cents: 500,
       currency: "USD",
       status: "COMPLETED",
-      refunded_at: "2026-07-05T12:05:00Z",
+      refunded_at: "2026-07-05T12:00:00Z",
       chart_of_accounts_id: "COA_CONTRA",
     });
   });

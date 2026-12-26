@@ -10,7 +10,7 @@
 // tests instead of a live Supabase client — see buildFinancials.test.ts.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { currentBreweryMonth } from "@/lib/utils/datetime";
+import { currentBreweryMonth, dayStartUtc, localDateString } from "@/lib/utils/datetime";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fetchDepreciationState, type ScheduleState } from "@/lib/finance/depreciation/state";
 import { fetchInventoryValueSeries, firstTrackedMonth, type InventoryValueSeries } from "@/lib/finance/inventoryRelief";
@@ -109,6 +109,18 @@ export interface DateRange {
   endDateStr: string;
   /** Exclusive upper bound, ISO timestamp (first instant of the month after endDateStr's month). */
   end: string;
+  /**
+   * The same two bounds at the brewery's own midnight rather than UTC's, for
+   * records dated by a clock time: Square orders and refunds. Null = from
+   * inception.
+   *
+   * A sale rung up at 9pm Eastern on the 31st is stamped the 1st in UTC. Square
+   * pays out, and charges its fee, by the Eastern day, so cutting sales at UTC
+   * midnight put that sale's revenue in one month and its money in the month
+   * before ($348.17 of July 2026's balancing difference).
+   */
+  saleStart: string | null;
+  saleEnd: string;
 }
 
 function pad(n: number): string {
@@ -144,6 +156,8 @@ function rangeFromMonths(months: string[]): DateRange {
     start: `${firstY}-${pad(firstM)}-01T00:00:00Z`,
     endDateStr: `${lastY}-${pad(lastM)}-${pad(new Date(lastY, lastM, 0).getDate())}`,
     end: `${nextY}-${pad(nextM)}-01T00:00:00Z`,
+    saleStart: dayStartUtc(`${firstY}-${pad(firstM)}-01`),
+    saleEnd: dayStartUtc(`${nextY}-${pad(nextM)}-01`),
   };
 }
 
@@ -217,7 +231,7 @@ interface PosStatementRow {
  * only while the function is not there yet.
  */
 async function fetchPosRows(supabase: SupabaseClient, range: DateRange): Promise<PosStatementRow[]> {
-  const { data, error } = await supabase.rpc("pos_lines_for_statement", { p_end: range.end, p_start: range.start });
+  const { data, error } = await supabase.rpc("pos_lines_for_statement", { p_end: range.saleEnd, p_start: range.saleStart });
   if (!error) return (data ?? []) as PosStatementRow[];
   if (!isMissingFunction(error)) throw new Error(error.message);
 
@@ -228,9 +242,9 @@ async function fetchPosRows(supabase: SupabaseClient, range: DateRange): Promise
         id, net_sales_cents, quantity, variation_name, chart_of_accounts_id, gl_manually_set, square_variation_id,
         square_orders!inner ( transaction_date, invoice_id )
       `)
-      .lt("square_orders.transaction_date", range.end)
+      .lt("square_orders.transaction_date", range.saleEnd)
       .order("id", { ascending: true });
-    if (range.start) q = q.gte("square_orders.transaction_date", range.start);
+    if (range.saleStart) q = q.gte("square_orders.transaction_date", range.saleStart);
     return q;
   }, PAGE_SIZE, PAGE_CONCURRENCY);
 }
@@ -293,7 +307,9 @@ export async function fetchPos(supabase: SupabaseClient, range: DateRange): Prom
     return {
       id: r.id,
       netSalesCents: r.net_sales_cents ?? 0,
-      transactionDate: r.square_orders.transaction_date,
+      // The brewery's calendar day, so the month a sale lands in is the month
+      // it was rung up in (see DateRange.saleEnd).
+      transactionDate: localDateString(r.square_orders.transaction_date),
       chartOfAccountsId: r.chart_of_accounts_id,
       glManuallySet: r.gl_manually_set ?? false,
       prefillChartOfAccountsId: catalog?.chartOfAccountsId ?? null,
@@ -691,9 +707,9 @@ export async function fetchRefunds(supabase: SupabaseClient, range: DateRange): 
         "id, chart_of_accounts_id, amount_cents, refunded_at, refund_lines(id, amount_cents, invoice_line_items(chart_of_accounts_id))",
       )
       .eq("status", "COMPLETED")
-      .lt("refunded_at", range.end)
+      .lt("refunded_at", range.saleEnd)
       .order("id", { ascending: true });
-    if (range.start) q = q.gte("refunded_at", range.start);
+    if (range.saleStart) q = q.gte("refunded_at", range.saleStart);
     return q;
   });
 
@@ -705,7 +721,7 @@ export async function fetchRefunds(supabase: SupabaseClient, range: DateRange): 
         id: r.id,
         chartOfAccountsId: r.chart_of_accounts_id,
         amountCents: r.amount_cents ?? 0,
-        refundedAt: r.refunded_at,
+        refundedAt: localDateString(r.refunded_at),
       });
       continue;
     }
@@ -717,7 +733,7 @@ export async function fetchRefunds(supabase: SupabaseClient, range: DateRange): 
         // same reason the sale was, which is the honest reading.
         chartOfAccountsId: line.invoice_line_items?.chart_of_accounts_id ?? r.chart_of_accounts_id,
         amountCents: line.amount_cents ?? 0,
-        refundedAt: r.refunded_at,
+        refundedAt: localDateString(r.refunded_at),
       });
     }
   }

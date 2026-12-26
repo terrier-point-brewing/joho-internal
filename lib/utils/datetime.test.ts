@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   BREWERY_TZ,
   dayStartUtc,
+  saleCutoffUtc,
   dayEndUtc,
   dayRangeUtc,
   localDateString,
@@ -276,5 +277,21 @@ describe("chunkDateRange", () => {
     ]);
     expect(chunkDateRange("2026-10-01", "2026-10-01", 7)).toEqual([["2026-10-01", "2026-10-01"]]);
     expect(chunkDateRange("2026-10-02", "2026-10-01", 7)).toEqual([]);
+  });
+});
+
+describe("saleCutoffUtc", () => {
+  it("is the brewery's midnight after the day, in summer and in winter", () => {
+    expect(saleCutoffUtc("2026-07-31")).toBe("2026-08-01T04:00:00.000Z");
+    expect(saleCutoffUtc("2026-11-30")).toBe("2026-12-01T05:00:00.000Z");
+  });
+
+  it("keeps a sale rung up at 9pm on the last day inside the month", () => {
+    const ninePmLastDay = "2026-08-01T01:00:00.000Z";
+    expect(ninePmLastDay < saleCutoffUtc("2026-07-31")).toBe(true);
+  });
+
+  it("rolls over a year end", () => {
+    expect(saleCutoffUtc("2026-12-31")).toBe("2027-01-01T05:00:00.000Z");
   });
 });

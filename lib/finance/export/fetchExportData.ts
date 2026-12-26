@@ -13,6 +13,7 @@
 // request-scoped client returns zero rows without an error. Authorization is
 // the route's job (CAP.financeStatementsRead).
 
+import { dayStartUtc, saleCutoffUtc } from "@/lib/utils/datetime";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { fetchAllRows, PAGE_CONCURRENCY, PAGE_SIZE } from "@/lib/supabase/paginate";
@@ -75,8 +76,9 @@ async function fetchCoaDetail(supabase: SupabaseClient): Promise<CoaDetail[]> {
 async function fetchPostingDetails(supabase: SupabaseClient, months: string[]): Promise<Map<string, PostingDetail>> {
   const startDate = `${months[0]}-01`;
   const endDate = monthEndDate(months[months.length - 1]);
-  const start = `${startDate}T00:00:00Z`;
-  const end = `${nextMonthStart(months[months.length - 1])}T00:00:00Z`;
+  // Square orders and refunds, cut at the brewery's midnight like the statement reads.
+  const start = dayStartUtc(startDate);
+  const end = saleCutoffUtc(endDate);
   const out = new Map<string, PostingDetail>();
 
   const pos = await fetchAllRows<{

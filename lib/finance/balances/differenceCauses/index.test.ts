@@ -28,7 +28,6 @@ const OCTOBER = {
   ],
   balancing_causes_square_timing: [
     { id: "r-1", date: "2026-10-30", cause: "refund_dated_late", description: "Refund", cents: -36583 },
-    { id: "r-2", date: "2026-07-19", cause: "cash_refund", description: "Cash refund", cents: 26687 },
     { id: "f-1", date: "2026-05-20", cause: "gift_card_load_fee", description: "Gift card load", cents: -427 },
   ],
 };
@@ -36,13 +35,12 @@ const OCTOBER = {
 describe("the known causes of a balancing difference", () => {
   it("explains October 2026 to the cent", async () => {
     const { supabase } = client(OCTOBER);
-    const out = await explainBalancingDifference(supabase, "2026-10-31", -7248, CAUSE_DETECTORS);
+    const out = await explainBalancingDifference(supabase, "2026-10-31", -33935, CAUSE_DETECTORS);
 
     expect(out.errors).toEqual([]);
     expect(out.unexplainedCents).toBe(0);
     expect(out.causes.map((c) => [c.key, c.cents])).toEqual([
       ["refund_dated_late", -36583],
-      ["cash_refund", 26687],
       ["gift_comp", -17000],
       ["unbooked", 16728],
       ["unmapped", 8347],
@@ -61,7 +59,7 @@ describe("the known causes of a balancing difference", () => {
       "balancing_causes_square_timing",
     ]);
     // Order lines are cut where the sales side cuts them; the others by day.
-    expect(asked.find((a) => a.fn === "balancing_causes_square_orders")?.args).toEqual({ p_end: "2026-11-01T00:00:00.000Z" });
+    expect(asked.find((a) => a.fn === "balancing_causes_square_orders")?.args).toEqual({ p_end: "2026-11-01T04:00:00.000Z" });
     expect(asked.find((a) => a.fn === "balancing_causes_money_out")?.args).toEqual({ p_end: "2026-10-31" });
   });
 
@@ -85,7 +83,7 @@ describe("the known causes of a balancing difference", () => {
     const out = await explainBalancingDifference(supabase, "2026-10-31", -7248, CAUSE_DETECTORS);
 
     expect(out.causes.map((c) => c.key)).toEqual(["gift_comp", "unbooked", "unmapped", "duplicated"]);
-    expect(out.errors).toHaveLength(4);
+    expect(out.errors).toHaveLength(3);
     expect(out.errors[0]).toMatch(/statement timeout/);
   });
 
