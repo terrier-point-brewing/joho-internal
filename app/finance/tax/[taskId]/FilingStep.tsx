@@ -1,7 +1,7 @@
 // One numbered step of filing a return.
 //
 // Every step has the same parts in the same place — its number, what it is,
-// where it stands — so the page reads top to bottom as four things to do. The
+// where it stands — so the page reads top to bottom as a list of things to do. The
 // shape follows the month-end close's `CloseStep`, as a card because each step
 // here carries its own controls.
 
@@ -24,11 +24,14 @@ export default function FilingStep({
   n,
   title,
   status,
+  lockedLabel,
   children,
 }: {
   n: number;
   title: string;
   status: FilingStepStatus;
+  /** What a locked step is waiting for, when that is not step 1. */
+  lockedLabel?: string;
   children?: ReactNode;
 }) {
   const s = STATUS[status];
@@ -37,7 +40,7 @@ export default function FilingStep({
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-sm text-faint font-mono tabular-nums">{n}.</span>
         <h3 className="text-sm font-semibold text-strong">{title}</h3>
-        <Badge tone={s.tone}>{s.label}</Badge>
+        <Badge tone={s.tone}>{(status === "locked" && lockedLabel) || s.label}</Badge>
       </div>
       {status !== "locked" && children}
     </Card>

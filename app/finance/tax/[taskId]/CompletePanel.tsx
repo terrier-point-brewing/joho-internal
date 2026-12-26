@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * The last step of a filing: record the proof, the amount paid and the date. Saving
- * this is what completes the task — there is no separate "mark done".
+ * Step 5 of a filing: record the proof, the amount paid and the date. Saving
+ * this completes the task and sends it to the general manager to review —
+ * there is no separate "mark done".
  *
  * The amount is pre-filled with what was due and the date with today, so the
  * usual case is: paste the confirmation number, attach the receipt, Finish.
@@ -14,16 +15,17 @@
  * the record be corrected, and goes through the same route.
  */
 import { useState, type FormEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Banner from "@/app/components/ui/Banner";
 import { Field } from "@/app/components/ui/Modal";
 import { queryKeys } from "@/lib/query-keys";
 import { fmtCents, fmtDateLong } from "@/lib/utils/formatting";
 import { todayLocalDate } from "@/lib/utils/datetime";
 import { centsToDollarString } from "@/lib/tax/ncDorWorksheetMath";
-import type { TaxTask } from "@/lib/tax/types";
+import { fetchJson } from "@/app/production/hooks/queries";
+import type { TaxTask, TaxTaskFile } from "@/lib/tax/types";
 import type { FilingGuide } from "@/lib/tax/filingGuide";
-import { completionProblems, toCompletionInput, type CompleteFormState } from "@/lib/tax/completeForm";
+import { completionProblems, filesNeeded, toCompletionInput, type CompleteFormState } from "@/lib/tax/completeForm";
 import FileUploader from "../FileUploader";
 
 /** `amountPaidInput: null` means "not touched" — the box then follows the amount due. */
@@ -61,6 +63,13 @@ export default function CompletePanel({
 }) {
   const qc = useQueryClient();
   const isCompleted = task.status === "completed";
+  const byMail = !!guide?.mail;
+  // Same cache entry the uploader below fills, so an upload clears its problem at once.
+  const { data: files } = useQuery({
+    queryKey: queryKeys.tax.taskFiles(taskId),
+    queryFn: () => fetchJson<TaxTaskFile[]>(`/api/tax/tasks/${taskId}/files`),
+  });
+  const dateLabel = byMail ? "Paid on" : "Filed on";
   const referenceLabel = guide?.reference.label ?? "Confirmation number";
 
   const [form, setForm] = useState<FormState>(() => formStateForTask(task));
@@ -96,7 +105,7 @@ export default function CompletePanel({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-faint">Filed on</dt>
+              <dt className="text-xs text-faint">{dateLabel}</dt>
               <dd className="text-body">{task.submitted_on ? fmtDateLong(task.submitted_on) : "—"}</dd>
             </div>
           </dl>
@@ -120,11 +129,15 @@ export default function CompletePanel({
   const input = toCompletionInput(filled, warningsAcknowledged);
   const problems = completionProblems(input, {
     isOpen: !isCompleted,
+    approved: task.gm_approved_at != null,
     computed,
     warningCount,
     amountDueCents,
     today: todayLocalDate(),
     referenceLabel,
+    filesAttached: files?.length ?? 0,
+    filesNeeded: filesNeeded(guide, amountDueCents),
+    byMail,
   });
   const amountDiffers =
     input.amount_paid_cents != null && amountDueCents != null && input.amount_paid_cents !== amountDueCents;
@@ -160,10 +173,8 @@ export default function CompletePanel({
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
       {!isCompleted && (
         <p className="text-sm text-body max-w-prose">
-          {guide?.method === "mail"
-            ? "Do this once the envelope is posted."
-            : "Do this straight after filing and paying, while the confirmation is still on screen."}{" "}
-          Finishing here is what marks the filing done.
+          Do this straight after paying, while the confirmation is still on screen. Finishing here is the end of your
+          part: the general manager gets a report of what was submitted{byMail ? ", and posts the forms" : ""}.
         </p>
       )}
       {error && <Banner tone="danger">{error}</Banner>}
@@ -190,7 +201,7 @@ export default function CompletePanel({
             {amountDueCents != null ? `${fmtCents(amountDueCents)} was due. Change this only if you paid something else.` : "What actually left the bank."}
           </p>
         </Field>
-        <Field label="Filed on" required>
+        <Field label={dateLabel} required>
           <input
             type="date"
             className="inp"
@@ -217,9 +228,9 @@ export default function CompletePanel({
       <div className="border-t border-line pt-4">
         <p className="text-xs font-semibold uppercase tracking-wide text-faint mb-1">Proof</p>
         <p className="text-xs text-faint mb-2">
-          {guide?.method === "mail"
-            ? "Attach the scan or photo of the signed forms, and the payment confirmation."
-            : "Attach the confirmation page or receipt (PDF or photo)."}
+          {byMail
+            ? "Attach the payment confirmation. The approved forms are already here: the general manager prints them from this list."
+            : "Attach the confirmation page or receipt (PDF or photo). The general manager reviews it."}
         </p>
         <FileUploader apiBase={`/api/tax/tasks/${taskId}/files`} queryKey={queryKeys.tax.taskFiles(taskId)} />
       </div>
@@ -235,6 +246,9 @@ export default function CompletePanel({
             </ul>
           </div>
         )}
+        {isCompleted && task.gm_handed_off_at && (
+          <p className="text-xs text-faint">Saving sends it to the general manager to review again.</p>
+        )}
         <div className="flex justify-end gap-2">
           {isCompleted && (
             <button type="button" className="btn-secondary" onClick={cancelEditing} disabled={submitting}>
@@ -242,7 +256,7 @@ export default function CompletePanel({
             </button>
           )}
           <button type="submit" className="btn-primary" disabled={submitting || savingFigures || problems.length > 0}>
-            {submitting ? "Saving…" : savingFigures ? "Saving figures…" : isCompleted ? "Save correction" : "Finish filing"}
+            {submitting ? "Saving…" : savingFigures ? "Saving figures…" : isCompleted ? "Save correction" : "Finish and send to general manager"}
           </button>
         </div>
       </div>

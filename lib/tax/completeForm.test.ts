@@ -21,11 +21,15 @@ function input(overrides: Partial<CompletionInput> = {}): CompletionInput {
 function facts(overrides: Partial<CompletionFacts> = {}): CompletionFacts {
   return {
     isOpen: true,
+    approved: true,
     computed: true,
     warningCount: 0,
     amountDueCents: 83549,
     today: "2026-12-20",
     referenceLabel: "Confirmation number",
+    filesAttached: 1,
+    filesNeeded: 1,
+    byMail: false,
     ...overrides,
   };
 }
@@ -33,6 +37,17 @@ function facts(overrides: Partial<CompletionFacts> = {}): CompletionFacts {
 describe("completionProblems", () => {
   it("passes a filing that is computed, paid in full and has its proof", () => {
     expect(completionProblems(input(), facts())).toEqual([]);
+  });
+
+  it("wants the files the general manager's report depends on, but only while the filing is open", () => {
+    const missing = completionProblems(input(), facts({ filesAttached: 1, filesNeeded: 2, byMail: true }));
+    expect(missing).toEqual(["Attach the payment confirmation, next to the finished forms."]);
+    expect(completionProblems(input(), facts({ isOpen: false, filesAttached: 0 }))).toEqual([]);
+  });
+
+  it("refuses an open filing the general manager has not approved, and leaves old records correctable", () => {
+    expect(completionProblems(input(), facts({ approved: false }))).toEqual(["The general manager hasn't approved this return yet."]);
+    expect(completionProblems(input(), facts({ approved: false, isOpen: false }))).toEqual([]);
   });
 
   it("allows a zero payment when nothing was due", () => {

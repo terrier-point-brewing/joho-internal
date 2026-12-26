@@ -22,6 +22,7 @@ export const wakeCountyFoodBeverageGuide: FilingGuide = {
   portalName: "Wake County File Online",
   fileSteps: (ctx) => [
     "Open the portal and sign in with the Wake County account number and PIN below.",
+    "If it asks for a name or signature, give the general manager's, from the contact details below.",
     `Choose the Prepared Food & Beverage return for ${monthYear(ctx.periodEnd)}.`,
     "Type the figures below into the matching boxes.",
     "The tax the portal works out must match Tax Owed below. If it doesn't, stop and tell an admin.",
@@ -32,7 +33,7 @@ export const wakeCountyFoodBeverageGuide: FilingGuide = {
     steps: (amount) => [
       `Pay ${amount} on the portal's payment page, straight after the return.`,
       "Pay from the bank account below if the portal offers it. A card adds a fee.",
-      "Save the receipt as a PDF — step 4 needs its confirmation number.",
+      "Save the receipt as a PDF — step 5 needs its confirmation number.",
     ],
     needsBankAccount: true,
   },

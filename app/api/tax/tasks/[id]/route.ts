@@ -9,6 +9,7 @@ import { requirePermission, CAP } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { apiError } from "@/lib/utils/api";
 import { getTask, saveWorksheet } from "@/lib/tax/tasks";
+import { isLocked, LOCKED_MESSAGE } from "@/lib/tax/managerReview";
 import type { WorksheetData } from "@/lib/tax/types";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     // its inputs; this is what actually stops a write.
     if (existing.status !== "open") {
       return NextResponse.json({ error: "This filing is already recorded as filed, so its figures can't be changed." }, { status: 409 });
+    }
+    if (isLocked(existing)) {
+      return NextResponse.json({ error: LOCKED_MESSAGE }, { status: 409 });
     }
     const task = await saveWorksheet(sb, id, body.worksheet);
     return NextResponse.json(task);
